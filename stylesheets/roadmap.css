@@ -1,0 +1,128 @@
+.himii-roadmap {
+  --line: var(--md-default-fg-color--lightest);
+  --quiet: var(--md-default-fg-color--light);
+  --done: #10735f;
+  --partial: #97520a;
+  --next: #6255b0;
+  --focus: #b44667;
+}
+
+[data-md-color-scheme="slate"] .himii-roadmap {
+  --done: #74ddbf;
+  --partial: #ffc079;
+  --next: #bdb2ff;
+  --focus: #ff9cb9;
+}
+
+.himii-roadmap .roadmap-overview {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .65rem;
+}
+
+.himii-roadmap .roadmap-overview a {
+  display: flex;
+  flex-direction: column;
+  padding: 1rem;
+  gap: .25rem;
+  color: var(--md-default-fg-color);
+  background: linear-gradient(145deg, color-mix(in srgb, var(--phase) 10%, transparent), transparent 80%);
+  border: 1px solid var(--line);
+  border-radius: .7rem;
+}
+
+.himii-roadmap :is([href="#foundation"], #foundation) { --phase: var(--done); }
+.himii-roadmap :is([href="#phase-a"], #phase-a) { --phase: var(--focus); }
+.himii-roadmap :is([href="#phase-b"], #phase-b) { --phase: var(--next); }
+
+.himii-roadmap .roadmap-overview a:is(:hover, :focus-visible) {
+  border-color: var(--phase);
+}
+
+.himii-roadmap .roadmap-overview small {
+  font: bold .63rem var(--md-code-font-family, monospace);
+  letter-spacing: .12em;
+  color: var(--phase);
+}
+
+.himii-roadmap .roadmap-overview strong { font-size: 1.02rem; }
+.himii-roadmap .roadmap-overview span { color: var(--quiet); font-size: .7rem; }
+.himii-roadmap .roadmap-overview b { margin-top: auto; padding-top: .7rem; font-size: .68rem; }
+.himii-roadmap progress {
+  width: 100%;
+  height: .32rem;
+  border: 0;
+  border-radius: 1rem;
+  overflow: hidden;
+  background: var(--line);
+  appearance: none;
+}
+.himii-roadmap progress::-webkit-progress-bar { background: transparent; }
+.himii-roadmap progress::-webkit-progress-value { background: var(--phase); }
+.himii-roadmap progress::-moz-progress-bar { background: var(--phase); }
+
+.himii-roadmap section {
+  scroll-margin-top: 6rem;
+  padding-left: 1.15rem;
+  border-left: 2px solid var(--line);
+}
+
+.himii-roadmap section h2 { position: relative; font-weight: 600; }
+.himii-roadmap section h2::before {
+  content: "";
+  position: absolute;
+  left: calc(-1.5rem - 1px);
+  top: .38em;
+  width: .7rem;
+  height: .7rem;
+  border-radius: 50%;
+  background: var(--phase);
+  box-shadow: 0 0 0 .2rem var(--md-default-bg-color);
+}
+
+.md-typeset .himii-roadmap details {
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  box-shadow: none;
+  margin: .55rem 0;
+  overflow: hidden;
+  font-size: .75rem;
+}
+
+.md-typeset .himii-roadmap summary {
+  padding-left: .85rem;
+  background: color-mix(in srgb, var(--phase) 6%, transparent);
+}
+.md-typeset .himii-roadmap summary::before { display: none; }
+.md-typeset .himii-roadmap summary::after { background-color: var(--phase); }
+.md-typeset .himii-roadmap details ul { margin: 0; }
+.md-typeset .himii-roadmap details li {
+  list-style: none;
+  padding: .65rem .25rem;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.himii-roadmap li + li { border-top: 1px solid var(--line); }
+.himii-roadmap .roadmap-status {
+  display: inline-block;
+  margin-right: .3rem;
+  padding: .07rem .4rem;
+  border-radius: .3rem;
+  font-size: .62rem;
+  font-weight: 600;
+  color: var(--next);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.himii-roadmap .is-complete { color: var(--done); }
+.himii-roadmap .is-partial { color: var(--partial); }
+
+@media (max-width: 42rem) {
+  .himii-roadmap .roadmap-overview { grid-template-columns: 1fr; }
+  .himii-roadmap .roadmap-overview a {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    padding: .7rem;
+  }
+  .himii-roadmap .roadmap-overview :is(small, span, progress) { grid-column: 1 / -1; }
+  .himii-roadmap .roadmap-overview b { grid-area: 2 / 2; padding: 0; }
+}
