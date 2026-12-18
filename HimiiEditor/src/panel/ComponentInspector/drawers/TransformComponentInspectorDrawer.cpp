@@ -4,8 +4,6 @@
 
 #include "World/Scene/Components.h"
 #include "InspectorControls.h"
-#include "commands/EditorCommandHistory.h"
-#include "commands/EditorCommands.h"
 
 #include <glm/gtc/constants.hpp>
 
@@ -29,98 +27,12 @@ namespace Himii
             componentIcon,
             [&]()
             {
-                TransformComponent transformBeforeEdit = component;
-                bool transformEditCaptured = false;
-
-                auto beginTransformEdit = [&]()
-                {
-                    if (!transformEditCaptured)
-                    {
-                        transformBeforeEdit = component;
-                        transformEditCaptured = true;
-                    }
-                };
-
-                auto notifyTransformPreview = [&]()
-                {
-                    if (drawContext.scene)
-                        drawContext.scene->MarkEntityTransformDirty(drawContext.entity);
-                };
-
-                auto endPositionScaleEdit = [&]()
-                {
-                    notifyTransformPreview();
-
-                    if (!transformEditCaptured || drawContext.commandHistory == nullptr)
-                    {
-                        transformEditCaptured = false;
-                        return;
-                    }
-
-                    TransformComponent transformAfterEdit = component;
-                    if (transformBeforeEdit.Position != transformAfterEdit.Position
-                        || transformBeforeEdit.Rotation != transformAfterEdit.Rotation
-                        || transformBeforeEdit.Scale != transformAfterEdit.Scale)
-                    {
-                        drawContext.commandHistory->Execute(CreateScope<ModifyTransformCommand>(
-                            drawContext.scene,
-                            drawContext.entity.GetUUID(),
-                            transformBeforeEdit,
-                            transformAfterEdit));
-                    }
-
-                    transformEditCaptured = false;
-                };
-
+                DrawVec3Control("Position", component.Position, 0.0f);
                 glm::vec3 rotationDegrees = glm::degrees(component.Rotation);
-                auto endRotationEdit = [&]()
-                {
+                DrawVec3Control("Rotation", rotationDegrees, 0.0f);
+                if (rotationDegrees != glm::degrees(component.Rotation))
                     component.Rotation = glm::radians(rotationDegrees);
-                    notifyTransformPreview();
-
-                    if (!transformEditCaptured || drawContext.commandHistory == nullptr)
-                    {
-                        transformEditCaptured = false;
-                        return;
-                    }
-
-                    TransformComponent transformAfterEdit = component;
-                    if (transformBeforeEdit.Position != transformAfterEdit.Position
-                        || transformBeforeEdit.Rotation != transformAfterEdit.Rotation
-                        || transformBeforeEdit.Scale != transformAfterEdit.Scale)
-                    {
-                        drawContext.commandHistory->Execute(CreateScope<ModifyTransformCommand>(
-                            drawContext.scene,
-                            drawContext.entity.GetUUID(),
-                            transformBeforeEdit,
-                            transformAfterEdit));
-                    }
-
-                    transformEditCaptured = false;
-                };
-
-                DrawVec3Control("Position",
-                                component.Position,
-                                0.0f,
-                                beginTransformEdit,
-                                endPositionScaleEdit);
-
-                DrawVec3Control("Rotation",
-                                rotationDegrees,
-                                0.0f,
-                                beginTransformEdit,
-                                endRotationEdit);
-
-                component.Rotation = glm::radians(rotationDegrees);
-
-                DrawVec3Control("Scale",
-                                component.Scale,
-                                1.0f,
-                                beginTransformEdit,
-                                endPositionScaleEdit);
-
-                if (transformEditCaptured)
-                    notifyTransformPreview();
+                DrawVec3Control("Scale", component.Scale, 1.0f);
             },
             [&]()
             {

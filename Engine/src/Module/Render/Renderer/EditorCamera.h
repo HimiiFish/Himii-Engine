@@ -18,6 +18,12 @@ namespace Himii {
         void OnEvent(Event &event);
 
         void SetOrthographicProjection(bool enabled);
+        /// 将世界空间包围球置于视口中央，保留当前观察方向。
+        void Focus(const glm::vec3 &center, float radius);
+        /// 绕焦点切换视角，角度单位为弧度。二维视图保持正视。
+        void SetViewAngles(float pitch, float yaw);
+        /// 根据保存的世界位置、弧度角和观察距离恢复编辑视图。
+        void RestoreView(const glm::vec3 &position, float pitch, float yaw, float distance);
         bool IsOrthographicProjection() const
         {
             return m_UseOrthographicProjection;

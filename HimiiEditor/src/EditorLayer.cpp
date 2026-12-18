@@ -31,7 +31,6 @@
 #include "TilemapEditorUtility.h"
 #include "Resource/SpriteSheetUtility.h"
 #include "EngineCore/Events/ApplicationEvent.h"
-#include "Module/Render/Renderer/SpriteRendererUtility.h"
 #include "Module/Tilemap/TileSet.h"
 #include "Module/Tilemap/TileMapCoordinateUtility.h"
 #include "Module/Tilemap/TilemapColliderBuilder.h"
@@ -39,6 +38,7 @@
 #include "EngineCore/ImGui/ImGuiLayer.h"
 #include "Module/Render/Renderer/Renderer.h"
 #include "Module/Render/Renderer/SceneColorResolvePass.h"
+#include "Module/Render/Renderer/SceneRenderer.h"
 #include "Module/Render/RHI/RenderCommand.h"
 #include <algorithm>
 #include <array>
@@ -313,6 +313,7 @@ namespace Himii
     void EditorLayer::OnDetach()
     {
         HIMII_PROFILE_FUNCTION();
+        SaveEditorView();
 
         if (Project::GetActive())
         {
@@ -489,35 +490,34 @@ namespace Himii
 
         HIMII_PROFILE_SCOPE("Renderer Draw");
 
-        auto [mx, my] = ImGui::GetMousePos();
-        mx -= m_ViewportBounds[0].x;
-        my -= m_ViewportBounds[0].y;
-        glm::vec2 viewportSize = m_ViewportBounds[1] - m_ViewportBounds[0];
-        my = viewportSize.y - my;
-        int mouseX = (int)mx;
-        int mouseY = (int)my;
-
-        if (mouseX >= 0 && mouseY >= 0 && mouseX < (int)viewportSize.x && mouseY < (int)viewportSize.y)
+        m_HoveredEntity = {};
+        const auto mouse = ImGui::GetMousePos();
+        const glm::vec2 local = glm::vec2(mouse.x, mouse.y) - m_ViewportBounds[0];
+        const glm::vec2 viewportSize = m_ViewportBounds[1] - m_ViewportBounds[0];
+        if (m_ViewportHovered && local.x >= 0 && local.y >= 0 && local.x < viewportSize.x && local.y < viewportSize.y)
         {
-            int pixelData = m_Framebuffer->ReadPixel(1, mouseX, mouseY);
-            if (pixelData != -1 && m_ActiveScene->Registry().valid((entt::entity)pixelData))
-            {
-                 m_HoveredEntity = Entity((entt::entity)pixelData, m_ActiveScene.get());
-            }
-            else
-            {
-                m_HoveredEntity = Entity();
-            }
+            const auto &target = m_Framebuffer->GetSpecification();
+            const int column = static_cast<int>(local.x / viewportSize.x * target.Width);
+            const int row = static_cast<int>(local.y / viewportSize.y * target.Height);
+            const int pixel = m_Framebuffer->ReadPixel(1, column, static_cast<int>(target.Height) - 1 - row);
+            if (pixel != -1 && m_ActiveScene->Registry().valid(static_cast<entt::entity>(pixel)))
+                m_HoveredEntity = Entity(static_cast<entt::entity>(pixel), m_ActiveScene.get());
         }
 
         m_Framebuffer->Unbind();
 
         m_SceneDisplayFramebuffer->Bind();
+        std::vector<uint32_t> selection;
+        if (m_SceneState == SceneState::Edit)
+        {
+            for (Entity entity : m_SceneHierarchyPanel.GetSelectedEntities())
+                selection.push_back(static_cast<uint32_t>(entity));
+        }
         SceneColorResolvePass::Resolve(
                 m_Framebuffer, ResolvePrimaryCameraExposure(),
                 SceneColorResolvePass::SelectEncoding(
                         Project::GetActive() && Project::GetConfig().Is2D,
-                        m_EditorCamera.IsOrthographicProjection()));
+                        m_EditorCamera.IsOrthographicProjection()), selection);
         RenderCommand::ClearDepth();
         // 相机/画布调试边界始终在 LDR 上绘制；屏幕 UI 元素由开关控制。
         m_ActiveScene->RenderUIInEditor(m_EditorCamera, m_ShowSceneUserInterface);
@@ -592,6 +592,7 @@ namespace Himii
                     false);
         }
         m_GameFramebuffer->Unbind();
+        RenderCameraPreview();
 
         bool gameCameraIsOrthographic = false;
         if (primaryCameraEntity && primaryCameraEntity.HasComponent<CameraComponent>())
@@ -702,6 +703,28 @@ namespace Himii
             DrawBuildProgressModal();
             DrawUnsavedMaterialsModal();
 
+            const auto &keyboard = ImGui::GetIO();
+            if (m_SceneState == SceneState::Edit && !keyboard.WantTextInput && !ImGui::IsAnyItemActive()
+                && !m_GizmoTransformCaptureActive && !m_SelectionDragPending && !IsBuildPipelineBusy()
+                && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup))
+            {
+                if (keyboard.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false))
+                {
+                    if (keyboard.KeyShift)
+                        m_CommandHistory.Redo();
+                    else
+                        m_CommandHistory.Undo();
+                }
+                else if (keyboard.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y, false))
+                    m_CommandHistory.Redo();
+                else if (!m_ContentBrowserPanel.HasFocus())
+                {
+                    if (keyboard.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false))
+                        OnDuplicateEntity();
+                    else if (ImGui::IsKeyPressed(ImGuiKey_Delete, false))
+                        m_SceneHierarchyPanel.DeleteSelection();
+                }
+            }
             m_SceneHierarchyPanel.OnImGuiRender();
             m_ContentBrowserPanel.OnImGuiRender();
             if (m_ShowConsole)
@@ -814,6 +837,7 @@ namespace Himii
 
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{0, 0});
             const bool viewportVisible = ImGui::Begin("ViewPort");
+            m_SceneViewportVisible = viewportVisible;
             auto viewportMinRegion = ImGui::GetWindowContentRegionMin();
             auto viewportMaxRegion = ImGui::GetWindowContentRegionMax();
             auto viewportOffset = ImGui::GetWindowPos();
@@ -860,7 +884,7 @@ namespace Himii
                             m_SceneHierarchyPanel.SetSelectedEntity(instantiatedEntity);
                         }
                     }
-                    else if (assetPath.extension() == ".hmesh" && m_EditorScene)
+                    else if (assetPath.extension() == ".hmesh" && m_EditorScene && m_SceneState == SceneState::Edit)
                     {
                         if (auto assetManager = ResourceSystem::GetAssetManager())
                         {
@@ -903,6 +927,8 @@ namespace Himii
                                             worldPosition;
                                 }
 
+                                m_CommandHistory.Execute(CreateScope<InstantiatePrefabCommand>(
+                                        m_EditorScene, spawnedEntity.GetUUID()));
                                 m_SceneHierarchyPanel.SetSelectedEntity(spawnedEntity);
                             }
                         }
@@ -913,6 +939,19 @@ namespace Himii
             }
 
             Entity selectEntity = m_SceneHierarchyPanel.GetSelectedEntity();
+            if (viewportVisible && m_SceneState == SceneState::Edit && m_EditorScene
+                && (m_ViewportFocused || m_ViewportHovered || (keyboard.KeyCtrl && !m_ContentBrowserPanel.HasFocus()))
+                && !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)
+                && !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !IsBuildPipelineBusy()
+                && !ImGui::IsMouseDown(ImGuiMouseButton_Right) && !ImGui::IsMouseDown(ImGuiMouseButton_Middle)
+                && !ImGui::GetIO().KeyAlt && !ImGui::GetIO().KeyShift && !ImGui::GetIO().KeySuper
+                && ImGui::IsKeyPressed(ImGuiKey_F, false))
+            {
+                if (ImGui::GetIO().KeyCtrl)
+                    AlignCameraToView(selectEntity);
+                else
+                    FocusSelection(selectEntity);
+            }
             const bool isTilemapEditEntity =
                     selectEntity && selectEntity.HasComponent<TilemapComponent>();
             if (isTilemapEditEntity)
@@ -934,221 +973,17 @@ namespace Himii
                     m_TileMapEditorPanel.ToggleMoveEntityMode();
             }
 
-            // gizmos（Tilemap 绘制模式关闭时才显示，避免与笔刷抢鼠标）
-            if (selectEntity && m_GizmoType != -1 && m_SceneState == SceneState::Edit && !tilemapPaintModeActive)
+            if (viewportVisible && m_SceneState == SceneState::Edit && !tilemapPaintModeActive)
             {
-                bool isUI = selectEntity.HasComponent<RectTransformComponent>();
-                bool isTransform = selectEntity.HasComponent<TransformComponent>();
-                const bool isCanvasRoot = isUI && selectEntity.HasComponent<CanvasComponent>();
-
-                // Canvas 根禁止 Gizmo 移动/缩放；UI 范围由主相机取景框表示。
-                if ((isUI || isTransform) && !isCanvasRoot)
-                {
-                    // UI 强制使用正交投影，3D 物体取决于项目配置
-                    ImGuizmo::SetOrthographic(isUI ? true : Project::GetConfig().Is2D);
-                    ImGuizmo::SetDrawlist();
-
-                    // 修复 ImGuizmo 矩形区域 (使用你已有的 Viewport Bounds 会更精准)
-                    ImGuizmo::SetRect(m_ViewportBounds[0].x, m_ViewportBounds[0].y,
-                                      m_ViewportBounds[1].x - m_ViewportBounds[0].x,
-                                      m_ViewportBounds[1].y - m_ViewportBounds[0].y);
-
-                    // 准备相机矩阵
-                    glm::mat4 cameraProjection;
-                    glm::mat4 cameraView;
-                    glm::mat4 transform;
-                    glm::mat4 designToWorld = glm::mat4(1.0f);
-                    float userInterfaceVisualScaleX = 1.0f;
-                    float userInterfaceVisualScaleY = 1.0f;
-                    if (isUI)
-                    {
-                        cameraProjection = m_EditorCamera.GetProjection();
-                        cameraView = m_EditorCamera.GetViewMatrix();
-                        designToWorld = m_EditorScene->GetDesignToWorldMatrix();
-
-                        const auto& userInterfaceTransform =
-                                selectEntity.GetComponent<RectTransformComponent>();
-                        const Scene::ResolvedRectTransform resolvedRectTransform =
-                                m_EditorScene->ResolveRectTransform(
-                                        selectEntity,
-                                        static_cast<float>(m_GameTargetResolution.x),
-                                        static_cast<float>(m_GameTargetResolution.y));
-                        userInterfaceVisualScaleX = resolvedRectTransform.Size.x;
-                        userInterfaceVisualScaleY = resolvedRectTransform.Size.y;
-                        transform = designToWorld
-                                * m_EditorScene->GetEntityWorldTransformMatrix(selectEntity)
-                                * glm::scale(glm::mat4(1.0f),
-                                             glm::vec3(userInterfaceVisualScaleX, userInterfaceVisualScaleY, 1.0f));
-                    }
-                    else
-                    {
-                        cameraProjection = m_EditorCamera.GetProjection();
-                        cameraView = m_EditorCamera.GetViewMatrix();
-                        transform = m_EditorScene->GetEntityWorldTransformMatrix(selectEntity);
-                    }
-
-                    const bool isSpriteRendererEntity =
-                            !isUI && selectEntity.HasComponent<SpriteRendererComponent>()
-                            && Project::GetActive() && Project::GetConfig().Is2D;
-
-                    // 决定 Gizmo 的操作类型 (2D/UI 通常只需 XY 移动和缩放)
-                    ImGuizmo::OPERATION currentGizmoOperation = (ImGuizmo::OPERATION)m_GizmoType;
-                    if (isSpriteRendererEntity)
-                    {
-                        if (m_GizmoType == ImGuizmo::TRANSLATE)
-                            currentGizmoOperation =
-                                    (ImGuizmo::OPERATION)(ImGuizmo::TRANSLATE_X | ImGuizmo::TRANSLATE_Y);
-                        else if (m_GizmoType == ImGuizmo::ROTATE)
-                            currentGizmoOperation = ImGuizmo::ROTATE_Z;
-                        else if (m_GizmoType == ImGuizmo::SCALE)
-                            currentGizmoOperation =
-                                    (ImGuizmo::OPERATION)(ImGuizmo::SCALE_X | ImGuizmo::SCALE_Y);
-                    }
-                    else if (Project::GetConfig().Is2D || isUI)
-                    {
-                        if (m_GizmoType == ImGuizmo::TRANSLATE)
-                            currentGizmoOperation =
-                                    (ImGuizmo::OPERATION)(ImGuizmo::TRANSLATE_X | ImGuizmo::TRANSLATE_Y);
-                        else if (m_GizmoType == ImGuizmo::ROTATE)
-                            currentGizmoOperation = ImGuizmo::ROTATE_Z;
-                        else if (m_GizmoType == ImGuizmo::SCALE)
-                            currentGizmoOperation = (ImGuizmo::OPERATION)(ImGuizmo::SCALE_X | ImGuizmo::SCALE_Y);
-                    }
-
-                    // 吸附功能保持不变
-                    bool snap = Input::IsKeyPressed(Key::LeftControl);
-                    float snapValue = 0.5f;
-                    if (m_GizmoType == ImGuizmo::OPERATION::ROTATE)
-                        snapValue = 45.0f;
-                    float snapValues[3] = {snapValue, snapValue, snapValue};
-
-                    if (ImGuizmo::IsUsing() && !m_GizmoTransformCaptureActive)
-                    {
-                        m_GizmoTransformCaptureActive = true;
-                        m_GizmoCaptureIsUserInterface = isUI;
-                        m_GizmoCaptureIsUIText = false;
-                        if (isUI)
-                            m_GizmoStartRectTransform =
-                                    selectEntity.GetComponent<RectTransformComponent>();
-                        else
-                            m_GizmoStartTransform = selectEntity.GetComponent<TransformComponent>();
-                    }
-
-                    // 绘制 Gizmo（Local 空间；矩阵使用世界变换以正确显示层级位置）
-                    ImGuizmo::Manipulate(glm::value_ptr(cameraView), glm::value_ptr(cameraProjection),
-                                         currentGizmoOperation, ImGuizmo::LOCAL, glm::value_ptr(transform), nullptr,
-                                         snap ? snapValues : nullptr);
-
-                    // 写回数据
-                    if (ImGuizmo::IsUsing())
-                    {
-                        if (isUI)
-                        {
-                            const glm::mat4 designMatrixWithVisualScale =
-                                    glm::inverse(designToWorld) * transform;
-
-                            Entity parentEntity = m_EditorScene->GetParentEntity(selectEntity);
-                            const glm::mat4 parentWorldMatrix =
-                                    parentEntity ? m_EditorScene->GetEntityWorldTransformMatrix(parentEntity)
-                                                 : glm::mat4(1.0f);
-                            const glm::mat4 localMatrixWithVisualScale =
-                                    glm::inverse(parentWorldMatrix) * designMatrixWithVisualScale;
-
-                            glm::vec3 translation{};
-                            glm::vec3 rotation{};
-                            glm::vec3 scale{};
-                            Math::DecomposeTransform(localMatrixWithVisualScale, translation, rotation, scale);
-
-                            auto& userInterfaceTransform =
-                                    selectEntity.GetComponent<RectTransformComponent>();
-                            userInterfaceTransform.RotationRadians = rotation.z;
-
-                            float sizeScaleX = std::abs(scale.x);
-                            float sizeScaleY = std::abs(scale.y);
-                            glm::vec2 parentRectSize(0.0f);
-                            Entity parentRectEntity = m_EditorScene->GetParentEntity(selectEntity);
-                            if (parentRectEntity)
-                            {
-                                const Scene::ResolvedRectTransform parentResolvedRectTransform =
-                                        m_EditorScene->ResolveRectTransform(
-                                                parentRectEntity,
-                                                static_cast<float>(m_GameTargetResolution.x),
-                                                static_cast<float>(m_GameTargetResolution.y));
-                                parentRectSize = parentResolvedRectTransform.Size;
-                            }
-                            const glm::vec2 anchorRange =
-                                    userInterfaceTransform.AnchorMaximum
-                                    - userInterfaceTransform.AnchorMinimum;
-                            const glm::vec2 stretchedSize = parentRectSize * anchorRange;
-                            const glm::vec2 manipulatedRectSize(
-                                    std::max(0.01f, sizeScaleX),
-                                    std::max(0.01f, sizeScaleY));
-                            userInterfaceTransform.SizeDelta =
-                                    manipulatedRectSize - stretchedSize;
-
-                            const glm::vec2 anchorReference =
-                                    -parentRectSize * 0.5f
-                                    + parentRectSize
-                                              * (userInterfaceTransform.AnchorMinimum
-                                                 + anchorRange * userInterfaceTransform.Pivot);
-                            userInterfaceTransform.AnchoredPosition =
-                                    glm::vec2(translation)
-                                    - (glm::vec2(0.5f) - userInterfaceTransform.Pivot)
-                                              * manipulatedRectSize
-                                    - anchorReference;
-
-                            m_EditorScene->NotifyEntityLocalTransformChanged(selectEntity);
-                        }
-                        else
-                        {
-                            m_EditorScene->ApplyWorldMatrixAsLocalTransform(selectEntity, transform);
-                            m_EditorScene->NotifyEntityLocalTransformChanged(selectEntity);
-                        }
-                    }
-                    else if (m_GizmoTransformCaptureActive)
-                    {
-                        if (m_SceneState == SceneState::Edit)
-                        {
-                            if (m_GizmoCaptureIsUserInterface
-                                && selectEntity.HasComponent<RectTransformComponent>())
-                            {
-                                const auto &afterTransform =
-                                        selectEntity.GetComponent<RectTransformComponent>();
-                                if (m_GizmoStartRectTransform.AnchorMinimum
-                                            != afterTransform.AnchorMinimum
-                                    || m_GizmoStartRectTransform.AnchorMaximum
-                                            != afterTransform.AnchorMaximum
-                                    || m_GizmoStartRectTransform.Pivot != afterTransform.Pivot
-                                    || m_GizmoStartRectTransform.AnchoredPosition
-                                            != afterTransform.AnchoredPosition
-                                    || m_GizmoStartRectTransform.RotationRadians
-                                            != afterTransform.RotationRadians
-                                    || m_GizmoStartRectTransform.SizeDelta
-                                            != afterTransform.SizeDelta)
-                                {
-                                    m_CommandHistory.Execute(CreateScope<ModifyRectTransformCommand>(
-                                        m_EditorScene, selectEntity.GetUUID(), m_GizmoStartRectTransform,
-                                        afterTransform));
-                                }
-                            }
-                            else if (!m_GizmoCaptureIsUserInterface
-                                     && selectEntity.HasComponent<TransformComponent>())
-                            {
-                                const auto &afterTransform = selectEntity.GetComponent<TransformComponent>();
-                                if (m_GizmoStartTransform.Position != afterTransform.Position
-                                    || m_GizmoStartTransform.Rotation != afterTransform.Rotation
-                                    || m_GizmoStartTransform.Scale != afterTransform.Scale)
-                                {
-                                    m_CommandHistory.Execute(CreateScope<ModifyTransformCommand>(
-                                        m_EditorScene, selectEntity.GetUUID(), m_GizmoStartTransform,
-                                        afterTransform));
-                                }
-                            }
-                        }
-                        m_GizmoTransformCaptureActive = false;
-                        m_GizmoCaptureIsUIText = false;
-                    }
-                }
+                UpdateViewportSelection();
+                selectEntity = m_SceneHierarchyPanel.GetSelectedEntity();
+                if (selectEntity && m_GizmoType != -1)
+                    DrawSelectionTransform(selectEntity);
+            }
+            else
+            {
+                m_SelectionDragPending = false;
+                FinishSelectionTransform();
             }
 
             if (tilemapPaintModeActive)
@@ -1283,6 +1118,8 @@ namespace Himii
 
     void EditorLayer::OnEvent(Himii::Event &event)
     {
+        if (event.GetEventType() == EventType::WindowClose)
+            SaveEditorView();
         if (IsBuildPipelineBusy())
             return;
 
@@ -1333,15 +1170,6 @@ namespace Himii
                 }
                 break;
             }
-            // Scene Command
-            case Key::D:
-            {
-                if (control && !m_ContentBrowserPanel.HasFocus() && !ImGui::GetIO().WantTextInput)
-                {
-                    OnDuplicateEntity();
-                }
-                break;
-            }
             // Gizmo
             case Key::Q:
             {
@@ -1367,42 +1195,6 @@ namespace Himii
                     m_GizmoType = ImGuizmo::OPERATION::SCALE;
                 break;
             }
-            case Key::Delete:
-            {
-                if (!m_ContentBrowserPanel.HasFocus() && m_SceneState == SceneState::Edit
-                    && Application::Get().GetImGuiLayer()->GetActiveWidgetID() == 0)
-                {
-                    Entity selectedEntity = m_SceneHierarchyPanel.GetSelectedEntity();
-                    if (selectedEntity)
-                    {
-                        m_SceneHierarchyPanel.SetSelectedEntity({});
-                        m_CommandHistory.Execute(CreateScope<DeleteEntityCommand>(
-                            m_EditorScene, selectedEntity,
-                            [this](Entity restoredEntity)
-                            {
-                                m_SceneHierarchyPanel.SetSelectedEntity(restoredEntity);
-                            }));
-                    }
-                }
-                break;
-            }
-            case Key::Z:
-            {
-                if (control && m_SceneState == SceneState::Edit && !ImGui::GetIO().WantTextInput)
-                {
-                    if (shift)
-                        m_CommandHistory.Redo();
-                    else
-                        m_CommandHistory.Undo();
-                }
-                break;
-            }
-            case Key::Y:
-            {
-                if (control && m_SceneState == SceneState::Edit && !ImGui::GetIO().WantTextInput)
-                    m_CommandHistory.Redo();
-                break;
-            }
         }
         return false;
     }
@@ -1419,10 +1211,13 @@ namespace Himii
                     blockViewportSelectionPick = true;
             }
 
-            if (m_ViewportHovered && !ImGuizmo::IsOver() && !Input::IsKeyPressed(Key::LeftAlt)
+            if (m_ViewportHovered && (m_GizmoType == -1 || !ImGuizmo::IsOver()) && !Input::IsKeyPressed(Key::LeftAlt)
+                && !Input::IsKeyPressed(Key::RightAlt)
                 && m_SceneState == SceneState::Edit && !blockViewportSelectionPick)
             {
                 Entity pickedEntity = m_HoveredEntity;
+                if (pickedEntity && !m_EditorScene->Registry().valid(static_cast<entt::entity>(pickedEntity)))
+                    pickedEntity = {};
                 if (pickedEntity && pickedEntity.HasComponent<RectTransformComponent>())
                 {
                     const glm::vec2 viewportSize = m_ViewportBounds[1] - m_ViewportBounds[0];
@@ -1440,7 +1235,9 @@ namespace Himii
                         pickedEntity = {};
                 }
 
-                m_SceneHierarchyPanel.SetSelectedEntity(pickedEntity);
+                m_SelectionDragPending = true;
+                m_SelectionStart = {ImGui::GetMousePos().x, ImGui::GetMousePos().y};
+                m_SelectionPressedEntity = pickedEntity;
             }
         }
         return false;
@@ -1521,11 +1318,556 @@ namespace Himii
             m_GameDisplayFramebuffer->Resize(width, height);
     }
 
+    std::vector<Entity> EditorLayer::FindEntitiesInRectangle(glm::vec2 minimum, glm::vec2 maximum)
+    {
+        std::vector<Entity> result;
+        const glm::vec2 size = m_ViewportBounds[1] - m_ViewportBounds[0];
+        const glm::mat4 viewProjection = m_EditorCamera.GetViewProjection();
+        const glm::mat4 designToWorld = m_EditorScene->GetDesignToWorldMatrix();
+        auto entities = m_EditorScene->GetAllEntitiesWith<TagComponent>();
+        for (auto handle : entities)
+        {
+            Entity entity(handle, m_EditorScene.get());
+            const bool rectangle = entity.HasComponent<RectTransformComponent>();
+            if (rectangle ? !m_ShowSceneUserInterface || entity.HasComponent<CanvasComponent>()
+                          : !entity.HasComponent<TransformComponent>())
+                continue;
+            glm::vec4 position = m_EditorScene->GetEntityWorldTransformMatrix(entity)[3];
+            if (rectangle)
+                position = designToWorld * position;
+            const glm::vec4 clip = viewProjection * position;
+            if (clip.w <= 0.0f || std::abs(clip.z) > clip.w || std::abs(clip.x) > clip.w || std::abs(clip.y) > clip.w)
+                continue;
+            const auto point = m_ViewportBounds[0] + size * (glm::vec2(clip.x, -clip.y) / clip.w * 0.5f + 0.5f);
+            if (point.x >= minimum.x && point.y >= minimum.y && point.x <= maximum.x && point.y <= maximum.y)
+                result.push_back(entity);
+        }
+        return result;
+    }
+
+    void EditorLayer::UpdateViewportSelection()
+    {
+        if (!m_SelectionDragPending)
+            return;
+        if (ImGuizmo::IsUsing() || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        {
+            m_SelectionDragPending = false;
+            return;
+        }
+        const glm::vec2 mouse(ImGui::GetMousePos().x, ImGui::GetMousePos().y);
+        const auto minimum = glm::min(mouse, m_SelectionStart);
+        const auto maximum = glm::max(mouse, m_SelectionStart);
+        const bool dragging = glm::distance(mouse, m_SelectionStart) >= ImGui::GetIO().MouseDragThreshold;
+        if (ImGui::IsMouseDown(ImGuiMouseButton_Left))
+        {
+            if (dragging)
+            {
+                auto *drawing = ImGui::GetWindowDrawList();
+                const ImVec2 first(minimum.x, minimum.y), last(maximum.x, maximum.y);
+                drawing->AddRectFilled(first, last, ImGui::GetColorU32(ImGuiCol_HeaderActive, 0.22f));
+                drawing->AddRect(first, last, ImGui::GetColorU32(ImGuiCol_HeaderActive));
+            }
+            return;
+        }
+        m_SelectionDragPending = false;
+        if (!ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+            return;
+        const auto &input = ImGui::GetIO();
+        auto selection = input.KeyCtrl || input.KeyShift ? m_SceneHierarchyPanel.GetSelectedEntities()
+                                                       : std::vector<Entity>{};
+        if (dragging)
+        {
+            const auto enclosed = FindEntitiesInRectangle(minimum, maximum);
+            selection.insert(selection.end(), enclosed.begin(), enclosed.end());
+        }
+        else if (m_SelectionPressedEntity)
+        {
+            auto found = std::find(selection.begin(), selection.end(), m_SelectionPressedEntity);
+            if (found == selection.end())
+                selection.push_back(m_SelectionPressedEntity);
+            else if (input.KeyCtrl)
+                selection.erase(found);
+        }
+        m_SceneHierarchyPanel.SetSelectedEntities(selection);
+    }
+
+    glm::mat4 EditorLayer::SelectionWorldMatrix(Entity entity)
+    {
+        const auto world = m_EditorScene->GetEntityWorldTransformMatrix(entity);
+        if (!entity.HasComponent<RectTransformComponent>())
+            return world;
+        const auto rectangle = m_EditorScene->ResolveRectTransform(entity, float(m_GameTargetResolution.x),
+                                                                  float(m_GameTargetResolution.y));
+        return m_EditorScene->GetDesignToWorldMatrix() * world
+                * glm::scale(glm::mat4(1.0f), glm::vec3(rectangle.Size, 1.0f));
+    }
+
+    void EditorLayer::ApplySelectionMatrix(Entity entity, const glm::mat4 &transform)
+    {
+        if (entity.HasComponent<TransformComponent>())
+        {
+            if (m_GizmoType == ImGuizmo::TRANSLATE)
+            {
+                const Entity parent = m_EditorScene->GetParentEntity(entity);
+                const auto position = parent
+                        ? glm::inverse(m_EditorScene->GetEntityWorldTransformMatrix(parent)) * transform[3]
+                        : transform[3];
+                entity.GetComponent<TransformComponent>().Position = glm::vec3(position);
+            }
+            else
+                m_EditorScene->ApplyWorldMatrixAsLocalTransform(entity, transform);
+            m_EditorScene->NotifyEntityLocalTransformChanged(entity);
+            return;
+        }
+        const glm::mat4 designMatrixWithVisualScale =
+                glm::inverse(m_EditorScene->GetDesignToWorldMatrix()) * transform;
+
+        Entity parentEntity = m_EditorScene->GetParentEntity(entity);
+        const glm::mat4 parentWorldMatrix =
+                parentEntity ? m_EditorScene->GetEntityWorldTransformMatrix(parentEntity)
+                             : glm::mat4(1.0f);
+        const glm::mat4 localMatrixWithVisualScale =
+                glm::inverse(parentWorldMatrix) * designMatrixWithVisualScale;
+
+        glm::vec3 translation{};
+        glm::vec3 rotation{};
+        glm::vec3 scale{};
+        Math::DecomposeTransform(localMatrixWithVisualScale, translation, rotation, scale);
+
+        auto& userInterfaceTransform =
+                entity.GetComponent<RectTransformComponent>();
+        userInterfaceTransform.RotationRadians = rotation.z;
+
+        float sizeScaleX = std::abs(scale.x);
+        float sizeScaleY = std::abs(scale.y);
+        glm::vec2 parentRectSize(0.0f);
+        Entity parentRectEntity = m_EditorScene->GetParentEntity(entity);
+        if (parentRectEntity)
+        {
+            const Scene::ResolvedRectTransform parentResolvedRectTransform =
+                    m_EditorScene->ResolveRectTransform(
+                            parentRectEntity,
+                            static_cast<float>(m_GameTargetResolution.x),
+                            static_cast<float>(m_GameTargetResolution.y));
+            parentRectSize = parentResolvedRectTransform.Size;
+        }
+        const glm::vec2 anchorRange =
+                userInterfaceTransform.AnchorMaximum
+                - userInterfaceTransform.AnchorMinimum;
+        const glm::vec2 stretchedSize = parentRectSize * anchorRange;
+        const glm::vec2 manipulatedRectSize(
+                std::max(0.01f, sizeScaleX),
+                std::max(0.01f, sizeScaleY));
+        userInterfaceTransform.SizeDelta =
+                manipulatedRectSize - stretchedSize;
+
+        const glm::vec2 anchorReference =
+                -parentRectSize * 0.5f
+                + parentRectSize
+                          * (userInterfaceTransform.AnchorMinimum
+                             + anchorRange * userInterfaceTransform.Pivot);
+        userInterfaceTransform.AnchoredPosition =
+                glm::vec2(translation)
+                - (glm::vec2(0.5f) - userInterfaceTransform.Pivot)
+                          * manipulatedRectSize
+                - anchorReference;
+        m_EditorScene->NotifyEntityLocalTransformChanged(entity);
+    }
+
+    void EditorLayer::DrawSelectionTransform(Entity active)
+    {
+        if (active.HasComponent<CanvasComponent>() || (!active.HasComponent<TransformComponent>()
+            && !active.HasComponent<RectTransformComponent>()))
+            return;
+        auto roots = m_SceneHierarchyPanel.GetSelectedEntities(true);
+        if (roots.empty())
+            return;
+        const bool includesLayout = std::any_of(roots.begin(), roots.end(), [](Entity entity)
+        {
+            return entity.HasComponent<RectTransformComponent>();
+        });
+        const bool planar = includesLayout || Project::GetConfig().Is2D;
+        if (!m_GizmoTransformCaptureActive)
+        {
+            m_CurrentPivot = SelectionWorldMatrix(active);
+            glm::vec3 minimum(m_CurrentPivot[3]), maximum(minimum);
+            for (Entity entity : roots)
+            {
+                if (entity.HasComponent<CanvasComponent>()
+                    || (!entity.HasComponent<RectTransformComponent>() && !entity.HasComponent<TransformComponent>()))
+                    return;
+                Entity parent = m_EditorScene->GetParentEntity(entity);
+                if (parent && std::abs(glm::determinant(m_EditorScene->GetEntityWorldTransformMatrix(parent))) < 1.0e-8f)
+                    return;
+                const glm::vec3 position(SelectionWorldMatrix(entity)[3]);
+                minimum = glm::min(minimum, position);
+                maximum = glm::max(maximum, position);
+            }
+            if (m_UseSelectionCenter)
+                m_CurrentPivot[3] = glm::vec4((minimum + maximum) * 0.5f, 1.0f);
+            if (std::abs(glm::determinant(m_CurrentPivot)) < 1.0e-10f)
+                m_CurrentPivot = glm::translate(glm::mat4(1.0f), glm::vec3(m_CurrentPivot[3]));
+        }
+
+        ImGuizmo::SetOrthographic(planar);
+        ImGuizmo::SetDrawlist();
+        ImGuizmo::SetRect(m_ViewportBounds[0].x, m_ViewportBounds[0].y, m_ViewportSize.x, m_ViewportSize.y);
+        auto operation = static_cast<ImGuizmo::OPERATION>(m_GizmoType);
+        if (planar)
+        {
+            if (operation == ImGuizmo::TRANSLATE)
+                operation = ImGuizmo::TRANSLATE_X | ImGuizmo::TRANSLATE_Y;
+            else if (operation == ImGuizmo::ROTATE)
+                operation = ImGuizmo::ROTATE_Z;
+            else if (operation == ImGuizmo::SCALE)
+                operation = ImGuizmo::SCALE_X | ImGuizmo::SCALE_Y;
+        }
+        const auto mode = m_UseWorldCoordinates && !includesLayout && m_GizmoType != ImGuizmo::SCALE
+                ? ImGuizmo::WORLD : ImGuizmo::LOCAL;
+        const float step = m_GizmoType == ImGuizmo::ROTATE ? m_RotationStep
+                : m_GizmoType == ImGuizmo::SCALE ? m_ScaleStep : m_TranslationStep;
+        float steps[] = {step, step, step};
+        const glm::mat4 previous = m_CurrentPivot;
+        if (m_ViewportHovered || ImGuizmo::IsUsing() || !ImGui::IsMouseDown(ImGuiMouseButton_Left))
+            ImGuizmo::Manipulate(glm::value_ptr(m_EditorCamera.GetViewMatrix()), glm::value_ptr(m_EditorCamera.GetProjection()),
+                    operation, mode, glm::value_ptr(m_CurrentPivot), nullptr,
+                    m_SnappingEnabled || ImGui::GetIO().KeyCtrl ? steps : nullptr);
+        if (!ImGuizmo::IsUsing())
+        {
+            FinishSelectionTransform();
+            return;
+        }
+        m_SelectionDragPending = false;
+        if (!m_GizmoTransformCaptureActive)
+        {
+            m_GizmoTransformCaptureActive = true;
+            m_CopyOnDrag = ImGui::GetIO().KeyAlt;
+            m_StartPivot = previous;
+        }
+        if (previous == m_CurrentPivot || (m_CopyOnDrag && !m_DragChanged && !ImGui::IsMouseDragging(ImGuiMouseButton_Left)))
+            return;
+        if (!m_DragChanged)
+        {
+            if (m_CopyOnDrag)
+            {
+                if (!DuplicateSelection())
+                    return;
+                roots = m_SceneHierarchyPanel.GetSelectedEntities(true);
+            }
+            for (Entity entity : roots)
+            {
+                SelectionTransform target;
+                target.Identifier = entity.GetUUID();
+                target.World = SelectionWorldMatrix(entity);
+                target.UserInterface = entity.HasComponent<RectTransformComponent>();
+                if (target.UserInterface)
+                    target.Layout = entity.GetComponent<RectTransformComponent>();
+                else
+                    target.Transform = entity.GetComponent<TransformComponent>();
+                m_TransformTargets.push_back(target);
+            }
+            m_DragChanged = true;
+        }
+        // 每一帧都从拖动起点计算，避免反复分解旋转和缩放产生累积误差。
+        const glm::mat4 delta = m_CurrentPivot * glm::inverse(m_StartPivot);
+        for (const auto &target : m_TransformTargets)
+            if (Entity entity = m_EditorScene->GetEntityByUUID(target.Identifier))
+                ApplySelectionMatrix(entity, delta * target.World);
+    }
+
+    void EditorLayer::FinishSelectionTransform()
+    {
+        if (!m_GizmoTransformCaptureActive)
+            return;
+        if (m_DragChanged && m_CopyOnDrag)
+            RecordDuplication();
+        else if (m_DragChanged)
+        {
+            auto group = CreateScope<EditorCommandGroup>();
+            bool changed = false;
+            for (const auto &target : m_TransformTargets)
+            {
+                Entity entity = m_EditorScene->GetEntityByUUID(target.Identifier);
+                if (!entity)
+                    continue;
+                if (target.UserInterface)
+                {
+                    const auto &after = entity.GetComponent<RectTransformComponent>();
+                    if (target.Layout.AnchoredPosition == after.AnchoredPosition
+                        && target.Layout.SizeDelta == after.SizeDelta && target.Layout.RotationRadians == after.RotationRadians)
+                        continue;
+                    group->Add(CreateScope<ModifyRectTransformCommand>(m_EditorScene, target.Identifier, target.Layout, after));
+                }
+                else
+                {
+                    const auto &after = entity.GetComponent<TransformComponent>();
+                    if (target.Transform.Position == after.Position && target.Transform.Rotation == after.Rotation
+                        && target.Transform.Scale == after.Scale)
+                        continue;
+                    group->Add(CreateScope<ModifyTransformCommand>(m_EditorScene, target.Identifier, target.Transform, after));
+                }
+                changed = true;
+            }
+            if (changed)
+                m_CommandHistory.Execute(std::move(group));
+        }
+        m_TransformTargets.clear();
+        m_GizmoTransformCaptureActive = false;
+        m_DragChanged = false;
+        m_CopyOnDrag = false;
+    }
+
+    void EditorLayer::AlignCameraToView(Entity selectedEntity)
+    {
+        if (!selectedEntity || !m_EditorScene->Registry().valid(static_cast<entt::entity>(selectedEntity))
+            || !selectedEntity.HasComponent<CameraComponent>() || !selectedEntity.HasComponent<TransformComponent>())
+            return;
+        const auto before = selectedEntity.GetComponent<TransformComponent>();
+        Entity parent = m_EditorScene->GetParentEntity(selectedEntity);
+        if (parent && std::abs(glm::determinant(m_EditorScene->GetEntityWorldTransformMatrix(parent))) < 1.0e-8f)
+            return;
+        auto &after = selectedEntity.GetComponent<TransformComponent>();
+        if (parent)
+        {
+            m_EditorScene->ApplyWorldMatrixAsLocalTransform(selectedEntity, glm::inverse(m_EditorCamera.GetViewMatrix()));
+            after.Scale = before.Scale;
+        }
+        else
+        {
+            after.Position = m_EditorCamera.GetPosition();
+            after.Rotation = {-m_EditorCamera.GetPitch(), -m_EditorCamera.GetYaw(), 0.0f};
+        }
+        if (before.Position != after.Position || before.Rotation != after.Rotation)
+            m_CommandHistory.Execute(CreateScope<ModifyTransformCommand>(
+                    m_EditorScene, selectedEntity.GetUUID(), before, after));
+    }
+
+    void EditorLayer::FocusSelection(Entity selectedEntity)
+    {
+        if (!selectedEntity || !m_EditorScene->Registry().valid(static_cast<entt::entity>(selectedEntity)))
+            return;
+        glm::mat4 world = m_EditorScene->GetEntityWorldTransformMatrix(selectedEntity);
+        glm::vec3 center(0.0f);
+        glm::vec3 extent(0.5f);
+        if (selectedEntity.HasComponent<RectTransformComponent>())
+        {
+            const auto rectangle = m_EditorScene->ResolveRectTransform(
+                    selectedEntity, float(m_GameTargetResolution.x), float(m_GameTargetResolution.y));
+            world = m_EditorScene->GetDesignToWorldMatrix() * world;
+            extent = glm::vec3(rectangle.Size * 0.5f, 0.0f);
+        }
+        else if (selectedEntity.HasComponent<MeshComponent>())
+        {
+            const auto &mesh = selectedEntity.GetComponent<MeshComponent>();
+            auto assets = ResourceSystem::GetAssetManager();
+            if (assets && mesh.Source == MeshComponent::MeshSource::Asset && mesh.MeshAssetHandle != 0)
+            {
+                auto asset = assets->GetAsset(mesh.MeshAssetHandle);
+                if (asset && asset->GetType() == AssetType::Mesh)
+                {
+                    const auto &vertices = std::static_pointer_cast<MeshAsset>(asset)->Vertices;
+                    if (!vertices.empty())
+                    {
+                        glm::vec3 minimum = vertices.front().Position;
+                        glm::vec3 maximum = minimum;
+                        for (const auto &vertex : vertices)
+                        {
+                            minimum = glm::min(minimum, vertex.Position);
+                            maximum = glm::max(maximum, vertex.Position);
+                        }
+                        center = (minimum + maximum) * 0.5f;
+                        extent = (maximum - minimum) * 0.5f;
+                    }
+                }
+            }
+        }
+        else if (selectedEntity.HasComponent<SpriteRendererComponent>())
+            extent.z = 0.0f;
+
+        // 父级非均匀缩放可能引入剪切，按实际变换后的角点确定半径。
+        float radius = 0.1f;
+        for (int horizontal : {-1, 1})
+            for (int vertical : {-1, 1})
+                radius = std::max(radius, glm::length(glm::mat3(world)
+                        * (extent * glm::vec3(horizontal, vertical, 1))));
+        m_EditorCamera.Focus(glm::vec3(world * glm::vec4(center, 1.0f)), radius);
+    }
+
+    void EditorLayer::RenderCameraPreview()
+    {
+        m_PreviewCamera = {};
+        if (!m_ShowCameraPreview || !m_SceneViewportVisible || m_SceneState != SceneState::Edit
+            || !m_EditorScene || m_ViewportSize.x < 320 || m_ViewportSize.y < 260)
+            return;
+        Entity selected = m_SceneHierarchyPanel.GetSelectedEntity();
+        if (!selected || !m_EditorScene->Registry().valid(static_cast<entt::entity>(selected))
+            || !selected.HasComponent<CameraComponent>() || !selected.HasComponent<TransformComponent>())
+            return;
+
+        const auto &component = selected.GetComponent<CameraComponent>();
+        SceneCamera camera = component.Camera;
+        if (!component.FixedAspectRatio)
+            camera.SetViewportSize(m_GameTargetResolution.x, m_GameTargetResolution.y);
+        const auto &projection = camera.GetProjection();
+        const float aspect = std::abs(projection[1][1] / projection[0][0]);
+        if (!std::isfinite(aspect) || aspect <= 0.0f)
+            return;
+        const float availableWidth = std::min(360.0f, m_ViewportSize.x * 0.3f);
+        const float availableHeight = std::min(240.0f, m_ViewportSize.y * 0.3f);
+        const uint32_t width = uint32_t(std::min(availableWidth, availableHeight * aspect));
+        const uint32_t height = uint32_t(std::min(availableHeight, availableWidth / aspect));
+        if (width < 48 || height < 32)
+            return;
+
+        auto prepare = [width, height](Ref<Framebuffer> &target, FramebufferFormat format)
+        {
+            if (!target)
+            {
+                FramebufferSpecification specification{width, height};
+                specification.Attachments = {format, FramebufferFormat::Depth};
+                target = Framebuffer::Create(specification);
+            }
+            else if (target->GetSpecification().Width != width || target->GetSpecification().Height != height)
+                target->Resize(width, height);
+        };
+        prepare(m_CameraPreviewDisplay, FramebufferFormat::RGBA8);
+
+        // 主相机复用叠加屏幕 UI 前的 HDR 画面，避免重复绘制场景和阴影。
+        const bool reuseGameView = m_GameViewHasValidPrimaryCamera && selected == m_EditorScene->GetPrimaryCameraEntity();
+        if (!reuseGameView)
+        {
+            prepare(m_CameraPreviewFramebuffer, FramebufferFormat::RGBA16F);
+            m_CameraPreviewFramebuffer->Bind();
+            RenderCommand::SetClearColor(camera.GetBackgroundColor());
+            RenderCommand::Clear();
+            SceneRenderer::RenderGameWorld(*m_EditorScene, camera, m_EditorScene->GetEntityWorldTransformMatrix(selected));
+            m_CameraPreviewFramebuffer->Unbind();
+        }
+        m_CameraPreviewDisplay->Bind();
+        SceneColorResolvePass::Resolve(reuseGameView ? m_GameFramebuffer : m_CameraPreviewFramebuffer,
+                SceneColorResolvePass::ClampExposure(component.Exposure),
+                SceneColorResolvePass::SelectEncoding(Project::GetActive() && Project::GetConfig().Is2D,
+                        camera.GetProjectionType() == SceneCamera::ProjectionType::Orthographic));
+        m_CameraPreviewDisplay->Unbind();
+        m_PreviewCamera = selected;
+    }
+
+    void EditorLayer::DrawCameraPreview(float margin)
+    {
+        if (!m_ShowCameraPreview || !m_PreviewCamera || m_SceneState != SceneState::Edit
+            || m_SceneHierarchyPanel.GetSelectedEntity() != m_PreviewCamera || !m_EditorScene
+            || !m_EditorScene->Registry().valid(static_cast<entt::entity>(m_PreviewCamera)))
+            return;
+        const auto &specification = m_CameraPreviewDisplay->GetSpecification();
+        const float header = ImGui::GetFrameHeight();
+        const ImVec2 dimensions(float(specification.Width), float(specification.Height) + header);
+        if (dimensions.x + margin * 2 > m_ViewportSize.x || dimensions.y + margin * 3 + header * 5 > m_ViewportSize.y)
+            return;
+        ImGui::SetCursorScreenPos(ImVec2(m_ViewportBounds[1].x - dimensions.x - margin,
+                                         m_ViewportBounds[1].y - dimensions.y - margin));
+        if (ImGui::BeginChild("##CameraPreview", dimensions, ImGuiChildFlags_None,
+                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
+        {
+            ImGui::SetCursorPos(ImVec2(margin, (header - ImGui::GetFontSize()) * 0.5f));
+            ImGui::TextUnformatted(m_PreviewCamera.GetName().c_str());
+            ImGui::SetCursorPos(ImVec2(0, header));
+            ImGui::Image(reinterpret_cast<void *>(uint64_t(m_CameraPreviewDisplay->GetColorAttachmentRendererID())),
+                         ImVec2(dimensions.x, dimensions.y - header), ImVec2(0, 1), ImVec2(1, 0));
+        }
+        ImGui::EndChild();
+    }
+
+    void EditorLayer::DrawAxisNavigator(float size, float margin)
+    {
+        const float side = 3.8f * size;
+        ImGui::SetCursorScreenPos(ImVec2(m_ViewportBounds[1].x - side - margin,
+                                         m_ViewportBounds[0].y + size + 4 + margin * 2));
+        if (ImGui::BeginChild("##AxisNavigator", ImVec2(side, side), ImGuiChildFlags_None,
+                              ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar
+                                      | ImGuiWindowFlags_NoScrollWithMouse))
+        {
+            ImGui::InvisibleButton("##ViewDirection", ImVec2(side, side));
+            const ImVec2 center = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()).GetCenter();
+            const float radius = size * 0.45f;
+            const float arm = side * 0.5f - radius - 3;
+            const ImU32 colors[] = {IM_COL32(241, 105, 111, 255), IM_COL32(127, 206, 114, 255),
+                                    IM_COL32(100, 168, 249, 255)};
+            constexpr const char *labels[] = {"X", "Y", "Z"};
+            struct Endpoint
+            {
+                ImVec2 Position;
+                float Depth;
+                int Axis;
+                int Sign;
+            };
+            std::array<Endpoint, 6> endpoints;
+            const glm::mat3 view(m_EditorCamera.GetViewMatrix());
+            for (int index = 0; index < 6; ++index)
+            {
+                const int sign = index < 3 ? 1 : -1;
+                const int axis = index % 3;
+                const glm::vec3 direction = view[axis] * float(sign);
+                endpoints[index] = {{center.x + direction.x * arm, center.y - direction.y * arm},
+                                    direction.z, axis, sign};
+            }
+            std::sort(endpoints.begin(), endpoints.end(), [](const Endpoint &first, const Endpoint &second)
+            {
+                return first.Depth < second.Depth;
+            });
+
+            ImDrawList *drawing = ImGui::GetWindowDrawList();
+            const Endpoint *hovered = nullptr;
+            const auto mouse = ImGui::GetMousePos();
+            for (const auto &point : endpoints)
+            {
+                const float horizontal = mouse.x - point.Position.x;
+                const float vertical = mouse.y - point.Position.y;
+                if (ImGui::IsItemHovered() && horizontal * horizontal + vertical * vertical <= radius * radius)
+                    hovered = &point;
+                drawing->AddLine(center, point.Position, colors[point.Axis], point.Sign > 0 ? 2.0f : 1.0f);
+            }
+            for (const auto &point : endpoints)
+            {
+                const bool highlighted = hovered == &point;
+                const float dot = point.Sign > 0 || highlighted ? radius : radius * 0.57f;
+                const auto ink = IM_COL32(32, 36, 41, 235);
+                drawing->AddCircleFilled(point.Position, dot, point.Sign > 0 ? colors[point.Axis] : ink);
+                drawing->AddCircle(point.Position, dot, highlighted ? IM_COL32_WHITE
+                        : point.Sign > 0 ? ink : colors[point.Axis], 0, 1.5f);
+                if (point.Sign > 0 || highlighted)
+                {
+                    const char *label = labels[point.Axis];
+                    const ImVec2 text = ImGui::CalcTextSize(label);
+                    drawing->AddText(ImVec2(point.Position.x - text.x * 0.5f, point.Position.y - text.y * 0.5f),
+                                     point.Sign > 0 ? ink : colors[point.Axis], label);
+                }
+            }
+            if (hovered)
+            {
+                // 正对坐标轴时两个端点重合，点击中心切换到背面。
+                const int sign = hovered->Depth > 0.9999f ? -hovered->Sign : hovered->Sign;
+                const int axis = hovered->Axis;
+                ImGui::SetTooltip("View from %c%s", sign > 0 ? '+' : '-', labels[axis]);
+                if (ImGui::IsItemClicked())
+                {
+                    const float pitch = axis == 1 ? glm::radians(90.0f * sign) : 0.0f;
+                    const float yaw = axis == 0 ? glm::radians(-90.0f * sign)
+                            : axis == 2 && sign < 0 ? glm::radians(180.0f) : 0.0f;
+                    m_EditorCamera.SetViewAngles(pitch, yaw);
+                }
+            }
+        }
+        ImGui::EndChild();
+    }
+
     void EditorLayer::DrawViewportTools()
     {
         const float size = ImGui::GetFrameHeight();
         const float margin = size * 0.32f;
-        const ImVec2 dimensions(2.0f * size + 6.0f, size + 4.0f);
+        const float labelWidth = std::max(ImGui::CalcTextSize("World").x, ImGui::CalcTextSize("Center").x)
+                + ImGui::GetStyle().FramePadding.x * 2;
+        const bool expanded = m_ViewportSize.x >= 3 * labelWidth + 2 * size + 12 + margin * 2;
+        const ImVec2 dimensions(2.0f * size + 6.0f + (expanded ? 3 * labelWidth + 6 : 0), size + 4.0f);
         if (m_ViewportSize.x < dimensions.x + margin || m_ViewportSize.y < dimensions.y + margin)
             return;
 
@@ -1555,6 +1897,26 @@ namespace Himii
                 return clicked;
             };
 
+            if (expanded)
+            {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+                if (ImGui::Button(m_UseWorldCoordinates ? "World###Space" : "Local###Space", ImVec2(labelWidth, size)))
+                    m_UseWorldCoordinates = !m_UseWorldCoordinates;
+                ImGui::SetItemTooltip("Switch move and rotation axes. Scaling and UI use local axes.");
+                ImGui::SameLine(0, 2);
+                if (ImGui::Button(m_UseSelectionCenter ? "Center###Pivot" : "Pivot###Pivot", ImVec2(labelWidth, size)))
+                    m_UseSelectionCenter = !m_UseSelectionCenter;
+                ImGui::SetItemTooltip("Transform around the active entity or the center of the selection.");
+                ImGui::SameLine(0, 2);
+                if (m_SnappingEnabled)
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyle().Colors[ImGuiCol_HeaderActive]);
+                const bool toggleSnap = ImGui::Button("Snap", ImVec2(labelWidth, size));
+                ImGui::PopStyleColor(m_SnappingEnabled ? 2 : 1);
+                if (toggleSnap)
+                    m_SnappingEnabled = !m_SnappingEnabled;
+                ImGui::SetItemTooltip("Hold Ctrl for temporary snapping. Adjust steps in viewport settings.");
+                ImGui::SameLine(0, 2);
+            }
             if (button("##Grid", m_ShowGrid, m_ShowGrid ? "Hide grid" : "Show grid"))
                 m_ShowGrid = !m_ShowGrid;
             const ImVec2 grid = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()).GetCenter();
@@ -1591,10 +1953,26 @@ namespace Himii
                 ImGui::Checkbox("Physics colliders", &m_ShowPhysicsColliders);
                 ImGui::Checkbox("Selected light", &m_ShowLightGizmos);
                 ImGui::Checkbox("Selected camera", &m_ShowCameraGizmos);
+                ImGui::Checkbox("Camera preview", &m_ShowCameraPreview);
+                if (!expanded)
+                {
+                    ImGui::Checkbox("World axes", &m_UseWorldCoordinates);
+                    ImGui::Checkbox("Selection center", &m_UseSelectionCenter);
+                }
+                ImGui::SeparatorText("Snapping");
+                ImGui::Checkbox("Always snap", &m_SnappingEnabled);
+                ImGui::PushItemWidth(size * 4);
+                ImGui::DragFloat("Move", &m_TranslationStep, 0.01f, 0.001f, 10000.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::DragFloat("Rotate", &m_RotationStep, 0.5f, 0.1f, 180.0f, "%.1f deg", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::DragFloat("Scale", &m_ScaleStep, 0.01f, 0.001f, 100.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::PopItemWidth();
                 ImGui::EndPopup();
             }
         }
         ImGui::EndChild();
+        if (!m_EditorCamera.IsOrthographicProjection() && m_ViewportSize.y > 6 * size && m_ViewportSize.x > 5 * size)
+            DrawAxisNavigator(size, margin);
+        DrawCameraPreview(margin);
     }
 
     void EditorLayer::OnOverlayRender()
@@ -1724,64 +2102,40 @@ namespace Himii
                 });
             }
         }
-        // Draw selected entity outline
-        if (m_SceneState==SceneState::Edit)
+        if (m_SceneState == SceneState::Edit)
         {
-            if (Entity selectedEntity = m_SceneHierarchyPanel.GetSelectedEntity())
-            {
-                if (selectedEntity.HasComponent<TransformComponent>())
-                {
-                    glm::mat4 outlineTransform =
-                            m_EditorScene->GetEntityWorldTransformMatrix(selectedEntity);
-
-                    if (selectedEntity.HasComponent<SpriteRendererComponent>())
-                    {
-                        const SpriteRendererComponent &spriteRenderer =
-                                selectedEntity.GetComponent<SpriteRendererComponent>();
-                        if (auto assetManager = ResourceSystem::GetAssetManager())
-                        {
-                            const SpriteResolved resolved = ResolveSpriteRendererDrawable(
-                                selectedEntity, spriteRenderer, assetManager.get());
-                            outlineTransform =
-                                GetSpriteRendererVisualTransform(outlineTransform, resolved);
-                        }
-                    }
-
-                    Renderer2D::DrawRect(outlineTransform, glm::vec4(1.0f, 0.5f, 0.0f, 1.0f));
-                }
-
-                DrawSelectionGizmos(selectedEntity);
-            }
+            if (Entity active = m_SceneHierarchyPanel.GetSelectedEntity())
+                DrawSelectionGizmos(active);
 
             DrawTilemapEditOverlay();
         }
 
         Renderer2D::EndScene();
 
-        if (Entity selectedEntity = m_SceneHierarchyPanel.GetSelectedEntity())
+        if (m_SceneState != SceneState::Edit || !m_ShowSceneUserInterface)
+            return;
+
+        bool drawingLayout = false;
+        const Entity active = m_SceneHierarchyPanel.GetSelectedEntity();
+        for (Entity entity : m_SceneHierarchyPanel.GetSelectedEntities())
         {
-            if (selectedEntity.HasComponent<RectTransformComponent>()
-                && m_EditorScene->IsEntityUnderCanvas(selectedEntity)
-                && !selectedEntity.HasComponent<CanvasComponent>())
+            if (!entity.HasComponent<RectTransformComponent>() || entity.HasComponent<CanvasComponent>()
+                || !m_EditorScene->IsEntityUnderCanvas(entity))
+                continue;
+            if (!drawingLayout)
             {
                 Renderer2D::BeginScene(m_EditorCamera);
-
-                const glm::mat4 designToWorld = m_EditorScene->GetDesignToWorldMatrix();
-                const Scene::ResolvedRectTransform resolvedRectTransform =
-                        m_EditorScene->ResolveRectTransform(
-                                selectedEntity,
-                                static_cast<float>(m_GameTargetResolution.x),
-                                static_cast<float>(m_GameTargetResolution.y));
-                glm::vec2 highlightSize = resolvedRectTransform.Size;
-                const glm::mat4 highlightTransform = designToWorld
-                        * resolvedRectTransform.WorldTransform
-                        * glm::scale(glm::mat4(1.0f), glm::vec3(highlightSize.x, highlightSize.y, 1.0f));
-
-                Renderer2D::DrawRect(highlightTransform, glm::vec4(1.0f, 0.5f, 0.0f, 1.0f));
-
-                Renderer2D::EndScene();
+                drawingLayout = true;
             }
+            const auto rectangle = m_EditorScene->ResolveRectTransform(
+                    entity, float(m_GameTargetResolution.x), float(m_GameTargetResolution.y));
+            const auto transform = m_EditorScene->GetDesignToWorldMatrix() * rectangle.WorldTransform
+                    * glm::scale(glm::mat4(1.0f), glm::vec3(rectangle.Size, 1.0f));
+            Renderer2D::DrawRect(transform, entity == active ? glm::vec4(1.0f, 0.68f, 0.24f, 1.0f)
+                                                             : glm::vec4(0.83f, 0.51f, 0.20f, 0.85f));
         }
+        if (drawingLayout)
+            Renderer2D::EndScene();
     }
 
     void EditorLayer::DrawSelectionGizmos(Entity selectedEntity)
@@ -2067,12 +2421,13 @@ namespace Himii
 
     void EditorLayer::OpenProjectInternal(const std::filesystem::path &path)
     {
+        SaveEditorView();
         m_MaterialEditorPanel.ResetForProjectChange();
         m_ShowMaterialEditor = false;
 
         if (Project::Load(path))
         {
-            m_ActiveProjectFilePath = path;
+            m_ActiveProjectFilePath = std::filesystem::absolute(path).lexically_normal();
             auto projectDir = Project::GetProjectDirectory();
             Project::SyncScriptCoreToProjectDirectory(projectDir);
             Project::EnsureGameAssemblyProjectIncludesAllAssetScripts();
@@ -2217,11 +2572,31 @@ namespace Himii
         return alreadySelected;
     }
 
+    void EditorLayer::SaveEditorView()
+    {
+        if (m_ActiveProjectFilePath.empty())
+            return;
+        auto &settings = EditorSettings::Get();
+        settings.ProjectViews[m_ActiveProjectFilePath.generic_string()] = {
+                m_EditorCamera.GetPosition(), m_EditorCamera.GetPitch(),
+                m_EditorCamera.GetYaw(), m_EditorCamera.GetDistance()};
+        settings.Save();
+    }
+
     void EditorLayer::UpdateEditorCameraForActiveProject()
     {
         const bool is_two_dimensional_project =
             Project::GetActive() && Project::GetActive()->GetConfig().Is2D;
         m_EditorCamera.SetOrthographicProjection(is_two_dimensional_project);
+        const auto &views = EditorSettings::Get().ProjectViews;
+        const auto iterator = views.find(m_ActiveProjectFilePath.generic_string());
+        if (iterator != views.end())
+        {
+            const auto &view = iterator->second;
+            m_EditorCamera.RestoreView(view.Position, view.Pitch, view.Yaw, view.Distance);
+        }
+        else
+            m_EditorCamera.RestoreView({0.0f, 0.0f, 10.0f}, 0.0f, 0.0f, 10.0f);
     }
 
     void EditorLayer::UpdateMainWindowTitle()
@@ -2238,6 +2613,7 @@ namespace Himii
 
     void EditorLayer::RequestQuitApplication()
     {
+        SaveEditorView();
         if (Project::GetActive() && m_MaterialEditorPanel.HasDirtyMaterials())
         {
             m_PendingEditorSessionAction = PendingEditorSessionAction::QuitApplication;
@@ -2333,6 +2709,12 @@ namespace Himii
         }
         if (ImGui::BeginMenu("Edit"))
         {
+            const bool editing = m_SceneState == SceneState::Edit && !m_GizmoTransformCaptureActive;
+            if (ImGui::MenuItem("Undo", "Ctrl+Z", false, editing && m_CommandHistory.CanUndo()))
+                m_CommandHistory.Undo();
+            if (ImGui::MenuItem("Redo", "Ctrl+Y", false, editing && m_CommandHistory.CanRedo()))
+                m_CommandHistory.Redo();
+            ImGui::Separator();
             if (ImGui::MenuItem("Preferences..."))
                 m_ShowEditorPreferences = true;
             ImGui::EndMenu();
@@ -2666,6 +3048,9 @@ namespace Himii
 
     void EditorLayer::NewScene()
     {
+        FinishSelectionTransform();
+        m_SelectionDragPending = false;
+        m_CommandHistory.Clear();
         m_SceneHierarchyPanel.SetSelectedEntity({});
         m_HoveredEntity = {};
 
@@ -2963,6 +3348,9 @@ namespace Himii
         SceneSerializer serializer(newScene);
         if (serializer.Deserialize(path.string()))
         {
+            FinishSelectionTransform();
+            m_SelectionDragPending = false;
+            m_CommandHistory.Clear();
             m_EditorScene = newScene;
 
             if (m_SkyboxTexture)
@@ -2999,6 +3387,7 @@ namespace Himii
 
     void EditorLayer::SaveProject()
     {
+        SaveEditorView();
         // Save Project Settings (including Asset Registry)
         auto project = Project::GetActive();
         if(!project) return;
@@ -3073,10 +3462,11 @@ namespace Himii
 
     void EditorLayer::StartScenePlay()
     {
+        FinishSelectionTransform();
         if (m_SceneState == SceneState::Simulate)
             OnSceneStop();
 
-        m_CommandHistory.Clear();
+        m_SceneHierarchyPanel.SetCommandHistory(nullptr);
         m_ConsolePanel.OnPlayStarted();
 
         m_RestoreSceneViewportAfterPlay =
@@ -3104,10 +3494,11 @@ namespace Himii
 
     void EditorLayer::OnSceneSimulate()
     {
+        FinishSelectionTransform();
         if (m_SceneState == SceneState::Play)
             OnSceneStop();
 
-        m_CommandHistory.Clear();
+        m_SceneHierarchyPanel.SetCommandHistory(nullptr);
         m_SceneState = SceneState::Simulate;
 
         m_ActiveScene = Scene::Copy(m_EditorScene);
@@ -3135,6 +3526,7 @@ namespace Himii
         m_World->SetActiveScene(m_EditorScene);
 
         m_SceneHierarchyPanel.SetContext(m_ActiveScene);
+        m_SceneHierarchyPanel.SetCommandHistory(&m_CommandHistory);
         m_SceneHierarchyPanel.SetPrefabAuthoringEnabled(true);
         m_ContentBrowserPanel.SetPrefabDropEnabled(true);
 
@@ -3147,15 +3539,40 @@ namespace Himii
 
     void EditorLayer::OnDuplicateEntity()
     {
-        if (m_SceneState != SceneState::Edit)
-            return;
+        if (m_SceneState == SceneState::Edit && !m_GizmoTransformCaptureActive && DuplicateSelection())
+            RecordDuplication();
+    }
 
-        Entity selectedEntity = m_SceneHierarchyPanel.GetSelectedEntity();
-        if (selectedEntity)
+    bool EditorLayer::DuplicateSelection()
+    {
+        auto roots = m_SceneHierarchyPanel.GetSelectedEntities(true);
+        if (!m_EditorScene || roots.empty())
+            return false;
+        const auto copies = EntitySnapshot::DuplicateSubtrees(m_EditorScene, roots);
+        if (copies.empty())
+            return false;
+        m_SelectionBeforeCopy.clear();
+        for (Entity entity : m_SceneHierarchyPanel.GetSelectedEntities())
+            m_SelectionBeforeCopy.push_back(entity.GetUUID());
+        m_SceneHierarchyPanel.SetSelectedEntities(copies);
+        return true;
+    }
+
+    void EditorLayer::RecordDuplication()
+    {
+        auto group = CreateScope<EditorCommandGroup>();
+        std::vector<UUID> copies;
+        for (Entity entity : m_SceneHierarchyPanel.GetSelectedEntities(true))
         {
-            Entity newEntity = m_EditorScene->DuplicateEntity(selectedEntity);
-            m_SceneHierarchyPanel.SetSelectedEntity(newEntity);
+            copies.push_back(entity.GetUUID());
+            group->Add(CreateScope<InstantiatePrefabCommand>(m_EditorScene, entity.GetUUID()));
         }
+        group->SetSelectionCallback([this, copies, originals = m_SelectionBeforeCopy](bool created)
+        {
+            m_SceneHierarchyPanel.RestoreSelection(created ? copies : originals);
+        });
+        m_CommandHistory.Execute(std::move(group));
+        m_SelectionBeforeCopy.clear();
     }
 
     void EditorLayer::SetupScriptFileWatchers()

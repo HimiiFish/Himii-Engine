@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Engine.h"
+#include "commands/IEditorCommand.h"
 #include "Module/Render/RenderCore/Texture.h"
 
 #include <array>
@@ -28,14 +29,18 @@ namespace Himii
 
         void OnImGuiRender();
 
-        Entity GetSelectedEntity()
-        {
-            return m_SelectionContext;
-        }
-        void SetSelectedEntity(Entity entity)
-        {
-            m_SelectionContext = entity;
-        }
+        /// 当前主选择用于 Inspector 和 Pivot。
+        Entity GetSelectedEntity();
+        /// 替换选择并定位到主实体，空实体清除选择。
+        void SetSelectedEntity(Entity entity);
+        /// 按选择顺序返回有效实体，可排除已经随父级操作的子实体。
+        std::vector<Entity> GetSelectedEntities(bool rootsOnly = false);
+        /// 替换选择，最后一个有效实体为主选择。
+        void SetSelectedEntities(const std::vector<Entity> &entities, bool reveal = true);
+        /// 按稳定标识符恢复撤销或重做后的选择。
+        void RestoreSelection(const std::vector<UUID> &identifiers);
+        /// 将当前选中的子树作为一次删除操作。
+        void DeleteSelection();
 
         AssetHandle GetTileMapEditorRequest()
         {
@@ -94,6 +99,14 @@ namespace Himii
     private:
         Ref<Scene> m_Context;
         Entity m_SelectionContext;
+        std::vector<Entity> m_Selection;
+        std::unordered_set<uint32_t> m_SelectedHandles;
+        std::vector<Entity> m_VisibleRows;
+        Entity m_RangeAnchor;
+        Entity m_ClickedRow;
+        bool m_RevealSelection = false;
+        bool m_DeleteRequested = false;
+        void SelectHierarchyRow(Entity entity);
         UUID m_LockedEntityIdentifier = 0;
         std::unordered_map<std::string, Ref<Texture2D>> m_ComponentIcons;
         AssetHandle m_TileMapEditorRequest = 0;
@@ -103,6 +116,7 @@ namespace Himii
         std::filesystem::path m_AnimationEditorRequest;
 
         EditorCommandHistory* m_CommandHistory = nullptr;
+        Scope<IEditorCommand> m_PendingInspectorChange;
         bool m_PrefabAuthoringEnabled = true;
 
         std::string m_TagEditStartValue;

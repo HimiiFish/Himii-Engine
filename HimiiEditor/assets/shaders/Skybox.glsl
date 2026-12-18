@@ -22,6 +22,7 @@ void main()
 #version 450 core
 
 layout(location = 0) out vec4 o_Color;
+layout(location = 1) out int o_EntityID;
 
 layout(location = 0) in vec3 v_TexCoords;
 
@@ -31,4 +32,5 @@ void main()
 {
 	vec3 environmentColor = texture(u_Skybox, v_TexCoords).rgb;
 	o_Color = vec4(environmentColor, 1.0);
+	o_EntityID = -1;
 }

@@ -1,5 +1,7 @@
 #include "EntitySnapshot.h"
 #include "World/Scene/SceneSerializer.h"
+#include "Module/Script/ScriptEngine.h"
+#include <unordered_map>
 #include <functional>
 #include <yaml-cpp/yaml.h>
 
@@ -30,6 +32,73 @@ namespace Himii
         serializeRecursive(rootEntity);
         output << YAML::EndSeq;
         return std::string(output.c_str());
+    }
+
+    std::vector<Entity> EntitySnapshot::DuplicateSubtrees(const Ref<Scene> &scene, const std::vector<Entity> &roots)
+    {
+        std::vector<YAML::Node> nodes;
+        std::unordered_map<uint64_t, uint64_t> replacements;
+        std::vector<Entity> result;
+        try
+        {
+            for (Entity root : roots)
+            {
+                if (!root || root.HasComponent<CanvasComponent>())
+                    return {};
+                const auto subtree = YAML::Load(SerializeSubtree(scene, root));
+                for (YAML::Node node : subtree)
+                {
+                    const auto original = node["Entity"].as<uint64_t>();
+                    if (!replacements.emplace(original, static_cast<uint64_t>(UUID())).second)
+                        return {};
+                    nodes.push_back(node);
+                }
+            }
+            auto remap = [&](YAML::Node value)
+            {
+                if (value && value.IsScalar())
+                {
+                    const auto found = replacements.find(value.as<uint64_t>());
+                    if (found != replacements.end())
+                        value = found->second;
+                }
+            };
+            for (auto &node : nodes)
+            {
+                remap(node["Entity"]);
+                if (node["RelationshipComponent"])
+                    remap(node["RelationshipComponent"]["Parent"]);
+                if (node["CameraComponent"])
+                    node["CameraComponent"]["Primary"] = false;
+                if (node["ScriptComponent"] && node["ScriptComponent"]["ScriptFields"])
+                {
+                    for (YAML::Node field : node["ScriptComponent"]["ScriptFields"])
+                    {
+                        const auto type = static_cast<ScriptFieldType>(field["Type"].as<int>());
+                        if (type == ScriptFieldType::Entity || type == ScriptFieldType::Button)
+                            remap(field["Data"]);
+                    }
+                }
+                SceneSerializer::DeserializeEntity(node, scene);
+            }
+            scene->RebuildHierarchyCache();
+            for (Entity root : roots)
+            {
+                auto copy = scene->GetEntityByUUID(replacements.at(root.GetUUID()));
+                if (copy && copy.HasComponent<TagComponent>())
+                    copy.GetComponent<TagComponent>().Tag += " (Copy)";
+                result.push_back(copy);
+            }
+        }
+        catch (const std::exception &error)
+        {
+            for (const auto &[source, identifier] : replacements)
+                if (auto entity = scene->GetEntityByUUID(identifier))
+                    scene->DestroyEntity(entity);
+            HIMII_CORE_ERROR("Could not duplicate selection: {0}", error.what());
+            return {};
+        }
+        return result;
     }
 
     Entity EntitySnapshot::Restore(const Ref<Scene>& scene, const std::string& yaml)

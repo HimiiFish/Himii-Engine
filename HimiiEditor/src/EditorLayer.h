@@ -38,6 +38,11 @@ namespace Himii
 
         void OnOverlayRender();
         void DrawViewportTools();
+        void FocusSelection(Entity selectedEntity);
+        void AlignCameraToView(Entity selectedEntity);
+        void DrawAxisNavigator(float size, float margin);
+        void RenderCameraPreview();
+        void DrawCameraPreview(float margin);
         float ResolvePrimaryCameraExposure();
         void EnsureSceneDisplayFramebuffer(uint32_t width, uint32_t height);
         void EnsureGameDisplayFramebuffer(uint32_t width, uint32_t height);
@@ -104,6 +109,7 @@ namespace Himii
         void DrawUnsavedMaterialsModal();
         bool OnWindowCloseRequested(class WindowCloseEvent &event);
         void UpdateEditorCameraForActiveProject();
+        void SaveEditorView();
         void RefreshEditorSkyboxForActiveProject();
         /// 将 Game/ViewPort 同组 Dock 标签前台设为 ViewPort（覆盖 layout ini 的 Selected）。
         bool TrySelectSceneViewportTab();
@@ -168,6 +174,11 @@ namespace Himii
         Ref<Framebuffer> m_Framebuffer;
         Ref<Framebuffer> m_SceneDisplayFramebuffer;
         Ref<Framebuffer> m_GameFramebuffer;
+        Ref<Framebuffer> m_CameraPreviewFramebuffer;
+        Ref<Framebuffer> m_CameraPreviewDisplay;
+        Entity m_PreviewCamera;
+        bool m_ShowCameraPreview = true;
+        bool m_SceneViewportVisible = false;
         Ref<Framebuffer> m_GameDisplayFramebuffer;
 
         glm::vec2 m_ViewportSize = {0.0f, 0.0f};
@@ -188,6 +199,16 @@ namespace Himii
         GameResolutionPreset m_GameResolutionPreset = GameResolutionPreset::FullHighDefinition;
 
         int m_GizmoType = -1;
+        bool m_UseWorldCoordinates = false;
+        bool m_UseSelectionCenter = false;
+        bool m_SelectionDragPending = false;
+        glm::vec2 m_SelectionStart{};
+        Entity m_SelectionPressedEntity;
+        std::vector<Entity> FindEntitiesInRectangle(glm::vec2 minimum, glm::vec2 maximum);
+        bool m_SnappingEnabled = false;
+        float m_TranslationStep = 0.5f;
+        float m_RotationStep = 45.0f;
+        float m_ScaleStep = 0.5f;
 
         bool m_ShowPhysicsColliders = false;
         bool m_ShowLightGizmos = true;
@@ -257,12 +278,28 @@ namespace Himii
         EditorCommandHistory m_CommandHistory;
 
         bool m_GizmoTransformCaptureActive = false;
-        bool m_GizmoCaptureIsUserInterface = false;
-        bool m_GizmoCaptureIsUIText = false;
         bool m_ShowSceneUserInterface = true;
-        TransformComponent m_GizmoStartTransform;
-        RectTransformComponent m_GizmoStartRectTransform;
-        float m_GizmoStartFontSize = 48.0f;
+        struct SelectionTransform
+        {
+            UUID Identifier = 0;
+            glm::mat4 World{1.0f};
+            TransformComponent Transform;
+            RectTransformComponent Layout;
+            bool UserInterface = false;
+        };
+        std::vector<SelectionTransform> m_TransformTargets;
+        std::vector<UUID> m_SelectionBeforeCopy;
+        glm::mat4 m_StartPivot{1.0f};
+        glm::mat4 m_CurrentPivot{1.0f};
+        bool m_CopyOnDrag = false;
+        bool m_DragChanged = false;
+        void UpdateViewportSelection();
+        glm::mat4 SelectionWorldMatrix(Entity entity);
+        void ApplySelectionMatrix(Entity entity, const glm::mat4 &transform);
+        void DrawSelectionTransform(Entity active);
+        void FinishSelectionTransform();
+        bool DuplicateSelection();
+        void RecordDuplication();
 
         glm::ivec2 m_TilemapHoveredTile{TileMapCoordinateUtility::InvalidTileCoordinate,
                                         TileMapCoordinateUtility::InvalidTileCoordinate};

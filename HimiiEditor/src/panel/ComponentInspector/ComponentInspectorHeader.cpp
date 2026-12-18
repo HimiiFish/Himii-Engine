@@ -1,4 +1,6 @@
 #include "ComponentInspectorHeader.h"
+#include "commands/EditorCommands.h"
+#include "commands/EditorCommandHistory.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -81,7 +83,12 @@ namespace Himii
 
         if (clickedRemove && removeComponentAction)
         {
+            auto command = drawContext.commandHistory
+                    ? ComponentPresenceCommand::CaptureRemoval(componentTypeKey, drawContext.scene, drawContext.entity)
+                    : nullptr;
             removeComponentAction();
+            if (command)
+                drawContext.commandHistory->Execute(std::move(command));
             drawComponentRemoved = true;
         }
 

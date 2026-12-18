@@ -38,7 +38,10 @@ namespace Himii
     // Packed to 16-byte alignment to match OpenGL layout and avoid padding issues.
     struct InstanceData {
         glm::vec4 Color;
-        glm::vec4 CustomData; // x = TexIndex, y = EntityID, z = Specular, w = Shininess
+        float TextureIndex;
+        float Specular;
+        float Shininess;
+        int32_t EntityIdentifier;
         glm::vec4 TransformRow0;
         glm::vec4 TransformRow1;
         glm::vec4 TransformRow2;
@@ -196,10 +199,10 @@ namespace Himii
                             float specular, float shininess, const glm::mat4 &transform)
     {
         ptr->Color = color;
-        ptr->CustomData.x = textureIndex;
-        ptr->CustomData.y = static_cast<float>(entityID);
-        ptr->CustomData.z = specular;
-        ptr->CustomData.w = shininess;
+        ptr->TextureIndex = textureIndex;
+        ptr->Specular = specular;
+        ptr->Shininess = shininess;
+        ptr->EntityIdentifier = entityID;
         ptr->TransformRow0 = transform[0];
         ptr->TransformRow1 = transform[1];
         ptr->TransformRow2 = transform[2];
@@ -213,7 +216,8 @@ namespace Himii
         s_Data.InstanceVertexBuffer = VertexBuffer::Create(s_Data.MaxInstances * sizeof(InstanceData));
         s_Data.InstanceVertexBuffer->SetLayout({
             { ShaderDataType::Float4, "a_Color", false, true },
-            { ShaderDataType::Float4, "a_CustomData", false, true },
+            { ShaderDataType::Float3, "a_Surface", false, true },
+            { ShaderDataType::Int, "a_EntityIdentifier", false, true },
             { ShaderDataType::Float4, "a_TransformRow0", false, true },
             { ShaderDataType::Float4, "a_TransformRow1", false, true },
             { ShaderDataType::Float4, "a_TransformRow2", false, true },

@@ -5,8 +5,9 @@ layout(location = 1) in vec3 a_Normal;
 layout(location = 2) in vec2 a_TexCoord;
 
 layout(location = 3) in vec4 a_Color;
-layout(location = 4) in vec4 a_CustomData; // .x = TexIndex, .y = EntityID, .z = Specular, .w = Shininess
-layout(location = 5) in mat4 a_Transform;
+layout(location = 4) in vec3 a_Surface;
+layout(location = 5) in int a_EntityIdentifier;
+layout(location = 6) in mat4 a_Transform;
 
 layout(std140, binding = 0) uniform Camera
 {
@@ -32,10 +33,10 @@ void main()
 {
 	v_Output.Color = a_Color;
 	v_Output.TexCoord = a_TexCoord;
-	v_Output.Specular = a_CustomData.z;
-	v_Output.Shininess = a_CustomData.w;
-	v_TexIndex = a_CustomData.x;
-	v_EntityID = int(a_CustomData.y);
+	v_Output.Specular = a_Surface.y;
+	v_Output.Shininess = a_Surface.z;
+	v_TexIndex = a_Surface.x;
+	v_EntityID = a_EntityIdentifier;
 
 	vec4 worldPosition = a_Transform * vec4(a_Position, 1.0);
 	v_Output.WorldPosition = worldPosition.xyz;

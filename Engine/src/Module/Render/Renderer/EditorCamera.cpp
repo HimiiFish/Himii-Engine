@@ -36,6 +36,44 @@ namespace Himii
         UpdateView();
     }
 
+    void EditorCamera::Focus(const glm::vec3 &center, float radius)
+    {
+        if (m_AspectRatio <= 0.0f || radius <= 0.0f)
+            return;
+
+        m_FocalPoint = center;
+        const float paddedRadius = radius * 1.2f;
+        const float aspectFactor = std::min(1.0f, m_AspectRatio);
+        if (m_UseOrthographicProjection)
+            m_Distance = std::max(0.25f, paddedRadius / aspectFactor);
+        else
+        {
+            const float halfAngle = std::atan(std::tan(glm::radians(m_FOV) * 0.5f) * aspectFactor);
+            m_Distance = std::max(1.0f, paddedRadius / std::sin(halfAngle));
+        }
+        UpdateProjection();
+        UpdateView();
+    }
+
+    void EditorCamera::SetViewAngles(float pitch, float yaw)
+    {
+        if (m_UseOrthographicProjection)
+            return;
+        m_Pitch = pitch;
+        m_Yaw = yaw;
+        UpdateView();
+    }
+
+    void EditorCamera::RestoreView(const glm::vec3 &position, float pitch, float yaw, float distance)
+    {
+        m_Pitch = m_UseOrthographicProjection ? 0.0f : pitch;
+        m_Yaw = m_UseOrthographicProjection ? 0.0f : yaw;
+        m_Distance = distance;
+        m_FocalPoint = position + GetForwardDirection() * distance;
+        UpdateProjection();
+        UpdateView();
+    }
+
     void EditorCamera::UpdateProjection()
     {
         if (m_ViewportHeight < 1.0f)

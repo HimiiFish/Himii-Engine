@@ -14,15 +14,6 @@ namespace Himii
 
         command->Execute();
 
-        if (!m_UndoStack.empty())
-        {
-            if (m_UndoStack.back()->TryMerge(*command))
-            {
-                m_RedoStack.clear();
-                return;
-            }
-        }
-
         m_UndoStack.push_back(std::move(command));
         m_RedoStack.clear();
 

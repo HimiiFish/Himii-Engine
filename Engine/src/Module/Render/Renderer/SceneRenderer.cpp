@@ -554,26 +554,30 @@ namespace Himii
 
         auto &cameraComponent = cameraEntity.GetComponent<CameraComponent>();
         const glm::mat4 cameraTransform = scene.GetEntityWorldTransformMatrix(cameraEntity);
+        return RenderGameWorld(scene, cameraComponent.Camera, cameraTransform);
+    }
 
+    bool SceneRenderer::RenderGameWorld(Scene &scene, const SceneCamera &camera, const glm::mat4 &cameraTransform)
+    {
         SceneLightingParameters lightingParameters = GatherSceneLighting(scene);
         ApplyEnvironmentImageBasedLighting(scene, lightingParameters);
         RenderDirectionalShadowPass(scene, lightingParameters,
-                                    BuildShadowViewerFrustumFromSceneCamera(cameraComponent.Camera, cameraTransform));
+                                    BuildShadowViewerFrustumFromSceneCamera(camera, cameraTransform));
 
         RenderCommand::SetDepthTest(true);
         Renderer3D::SetSceneLighting(lightingParameters);
-        Renderer3D::BeginScene(cameraComponent.Camera, cameraTransform);
+        Renderer3D::BeginScene(camera, cameraTransform);
         const bool isTwoDimensional =
                 Project::GetActive() && Project::GetActive()->GetConfig().Is2D;
         if (scene.m_SkyboxTexture && !isTwoDimensional)
             Renderer3D::DrawSkybox(
-                    scene.m_SkyboxTexture, cameraComponent.Camera, cameraTransform);
+                    scene.m_SkyboxTexture, camera, cameraTransform);
 
         DrawMeshComponents(scene);
         Renderer3D::EndScene();
 
         RenderCommand::SetDepthTest(true);
-        Renderer2D::BeginScene(cameraComponent.Camera, cameraTransform);
+        Renderer2D::BeginScene(camera, cameraTransform);
         {
             auto assetManager = ResourceSystem::GetAssetManager();
             DrawSpriteRenderersSorted(&scene, scene.m_Registry, assetManager.get());

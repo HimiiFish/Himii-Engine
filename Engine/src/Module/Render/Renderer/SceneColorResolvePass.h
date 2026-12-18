@@ -1,6 +1,8 @@
 #pragma once
 
 #include "EngineCore/Core/Core.h"
+#include <cstdint>
+#include <vector>
 
 namespace Himii
 {
@@ -23,10 +25,11 @@ namespace Himii
         static SceneColorResolveEncoding SelectEncoding(bool projectIsTwoDimensional,
                                                         bool cameraIsOrthographic);
 
-        /// 采样 sourceFramebuffer 的 color0（RGBA16F），写入当前已绑定的 LDR 目标。
+        /// 将 HDR 颜色写入当前显示目标。提供选择时，附件 1 必须是对应的整数拾取图，末项为主选择。
         static void Resolve(const Ref<Framebuffer> &sourceFramebuffer, float exposure,
                             SceneColorResolveEncoding encoding =
-                                    SceneColorResolveEncoding::SceneReferredFilmic);
+                                    SceneColorResolveEncoding::SceneReferredFilmic,
+                            const std::vector<uint32_t> &selection = {});
 
         /// 无主相机时使用的默认曝光。
         static constexpr float DefaultExposure = 1.0f;

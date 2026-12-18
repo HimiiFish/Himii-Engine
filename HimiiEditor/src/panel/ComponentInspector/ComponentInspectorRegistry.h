@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "ComponentInspectorDrawContext.h"
+#include "commands/EditorCommands.h"
 
 namespace Himii
 {
@@ -35,6 +36,7 @@ namespace Himii
             void (*drawInspectorUI)(ComponentInspectorDrawContext& drawContext))
         {
             ComponentInspectorEntry entry;
+            ComponentPresenceCommand::Register<ComponentType>(componentTypeKey);
             entry.componentTypeKey = componentTypeKey;
             entry.displayName = displayName;
             entry.iconKey = iconKey;

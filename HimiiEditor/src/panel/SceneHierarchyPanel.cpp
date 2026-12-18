@@ -87,8 +87,9 @@ namespace Himii
     {
         if (m_Context != context)
         {
+            m_PendingInspectorChange.reset();
             m_LockedEntityIdentifier = 0;
-            m_SelectionContext = {};
+            SetSelectedEntity({});
         }
         m_RenameTarget = 0;
         m_FocusRename = false;
@@ -108,6 +109,114 @@ namespace Himii
         m_PrefabAuthoringEnabled = enabled;
     }
 
+    Entity SceneHierarchyPanel::GetSelectedEntity()
+    {
+        if (m_SelectionContext && (!m_Context || !m_Context->Registry().valid(static_cast<entt::entity>(m_SelectionContext))))
+            SetSelectedEntities(m_Selection, false);
+        return m_SelectionContext;
+    }
+
+    void SceneHierarchyPanel::SetSelectedEntity(Entity entity)
+    {
+        SetSelectedEntities({entity});
+    }
+
+    void SceneHierarchyPanel::SetSelectedEntities(const std::vector<Entity> &entities, bool reveal)
+    {
+        std::vector<Entity> selection;
+        std::unordered_set<uint32_t> seen;
+        for (Entity entity : entities)
+        {
+            const auto handle = static_cast<entt::entity>(entity);
+            if (entity && m_Context && entity == Entity(handle, m_Context.get())
+                && m_Context->Registry().valid(handle) && seen.insert(static_cast<uint32_t>(entity)).second)
+                selection.push_back(entity);
+        }
+        m_Selection = std::move(selection);
+        m_SelectedHandles = std::move(seen);
+        m_SelectionContext = m_Selection.empty() ? Entity{} : m_Selection.back();
+        m_RangeAnchor = m_SelectionContext;
+        m_RevealSelection = reveal && m_SelectionContext;
+    }
+
+    std::vector<Entity> SceneHierarchyPanel::GetSelectedEntities(bool rootsOnly)
+    {
+        std::vector<Entity> result;
+        for (Entity entity : m_Selection)
+        {
+            if (!m_Context || !m_Context->Registry().valid(static_cast<entt::entity>(entity)))
+                continue;
+            if (rootsOnly)
+            {
+                Entity parent = m_Context->GetParentEntity(entity);
+                while (parent && !m_SelectedHandles.count(static_cast<uint32_t>(parent)))
+                    parent = m_Context->GetParentEntity(parent);
+                if (parent)
+                    continue;
+            }
+            result.push_back(entity);
+        }
+        return result;
+    }
+
+    void SceneHierarchyPanel::RestoreSelection(const std::vector<UUID> &identifiers)
+    {
+        std::vector<Entity> entities;
+        for (UUID identifier : identifiers)
+            entities.push_back(m_Context->GetEntityByUUID(identifier));
+        SetSelectedEntities(entities);
+    }
+
+    void SceneHierarchyPanel::SelectHierarchyRow(Entity entity)
+    {
+        const bool append = ImGui::GetIO().KeyCtrl;
+        auto selection = append ? GetSelectedEntities() : std::vector<Entity>{};
+        const auto anchor = m_RangeAnchor;
+        auto first = std::find(m_VisibleRows.begin(), m_VisibleRows.end(), anchor);
+        auto last = std::find(m_VisibleRows.begin(), m_VisibleRows.end(), entity);
+        if (ImGui::GetIO().KeyShift && first != m_VisibleRows.end() && last != m_VisibleRows.end())
+        {
+            if (first > last)
+                std::swap(first, last);
+            selection.insert(selection.end(), first, last + 1);
+            selection.erase(std::remove(selection.begin(), selection.end(), entity), selection.end());
+            selection.push_back(entity);
+            SetSelectedEntities(selection, false);
+            m_RangeAnchor = anchor;
+            return;
+        }
+        auto found = std::find(selection.begin(), selection.end(), entity);
+        if (found == selection.end())
+            selection.push_back(entity);
+        else
+            selection.erase(found);
+        SetSelectedEntities(selection, false);
+    }
+
+    void SceneHierarchyPanel::DeleteSelection()
+    {
+        auto roots = GetSelectedEntities(true);
+        if (!m_Context || roots.empty())
+            return;
+        std::vector<UUID> previous;
+        for (Entity entity : GetSelectedEntities())
+            previous.push_back(entity.GetUUID());
+        auto group = CreateScope<EditorCommandGroup>();
+        for (Entity root : roots)
+            group->Add(CreateScope<DeleteEntityCommand>(m_Context, root));
+        group->SetSelectionCallback([this, previous](bool deleted)
+        {
+            if (deleted)
+                SetSelectedEntity({});
+            else
+                RestoreSelection(previous);
+        });
+        if (m_CommandHistory)
+            m_CommandHistory->Execute(std::move(group));
+        else
+            group->Execute();
+    }
+
     void SceneHierarchyPanel::DrawHierarchyRoots(bool userInterfaceEntities)
     {
         if (!m_Context)
@@ -121,7 +230,8 @@ namespace Himii
     {
         if (!m_Context || !draggedEntity)
             return;
-        if (draggedEntity == newParentEntity)
+        if (draggedEntity == newParentEntity || m_Context->GetParentEntity(draggedEntity) == newParentEntity
+            || (newParentEntity && m_Context->IsEntityDescendantOf(newParentEntity, draggedEntity)))
             return;
 
         if (newParentEntity && !m_Context->EntitiesShareTransformDomain(draggedEntity, newParentEntity))
@@ -140,7 +250,7 @@ namespace Himii
 
     void SceneHierarchyPanel::BeginRename(Entity entity)
     {
-        m_SelectionContext = entity;
+        SetSelectedEntity(entity);
         m_RenameTarget = entity.GetUUID();
         const auto& name = entity.GetComponent<TagComponent>().Tag;
         m_RenameBuffer.assign(name.begin(), name.end());
@@ -195,8 +305,17 @@ namespace Himii
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4, 1));
             ImGui::PushStyleColor(ImGuiCol_TreeLines, ImGui::GetColorU32(ImGuiCol_Text, 0.22f));
             ImGui::PushStyleColor(ImGuiCol_Header, ImGui::GetStyle().Colors[ImGuiCol_HeaderActive]);
+            m_VisibleRows.clear();
+            m_ClickedRow = {};
             DrawHierarchyRoots(false);
             DrawHierarchyRoots(true);
+            if (m_ClickedRow)
+                SelectHierarchyRow(m_ClickedRow);
+            if (m_DeleteRequested)
+            {
+                m_DeleteRequested = false;
+                DeleteSelection();
+            }
             ImGui::PopStyleColor(2);
             ImGui::PopStyleVar();
             ImGui::PopID();
@@ -225,7 +344,9 @@ namespace Himii
         }
 
         const size_t total = m_Context->GetAllEntitiesWith<TagComponent>().size();
-        if (search.empty())
+        if (m_Selection.size() > 1)
+            ImGui::TextDisabled("%zu selected / %zu entities", m_Selection.size(), total);
+        else if (search.empty())
             ImGui::TextDisabled("%zu %s", total, total == 1 ? "entity" : "entities");
         else
             ImGui::TextDisabled("%zu / %zu matched", matches, total);
@@ -233,8 +354,7 @@ namespace Himii
 
     void SceneHierarchyPanel::OnImGuiRender()
     {
-        if (m_SelectionContext && (!m_Context || !m_Context->Registry().valid(static_cast<entt::entity>(m_SelectionContext))))
-            m_SelectionContext = {};
+        GetSelectedEntity();
 
         if (ImGui::Begin("Scene Hierarchy", nullptr, ImGuiWindowFlags_NoCollapse) && m_Context)
             DrawHierarchy();
@@ -267,6 +387,8 @@ namespace Himii
 
         EndInspectorPropertiesStyle();
         ImGui::End();
+        if (m_PendingInspectorChange && m_CommandHistory && !ImGui::IsAnyItemActive())
+            m_CommandHistory->Execute(std::move(m_PendingInspectorChange));
     }
 
     std::string SceneHierarchyPanel::BuildUniqueSiblingName(const std::string &baseName, Entity parentEntity,
@@ -349,7 +471,7 @@ namespace Himii
                     if (resolvedParent)
                         scene->SetEntityParent(createdEntity, resolvedParent, false);
 
-                    m_SelectionContext = createdEntity;
+                    SetSelectedEntity(createdEntity);
                     return createdEntity;
                 };
 
@@ -614,7 +736,8 @@ namespace Himii
             return;
 
         auto &tag = entity.GetComponent<TagComponent>().Tag;
-        const std::vector<UUID>& children = m_Context->GetEntityChildren(entity);
+        // 在遍历中改变父级会重建层级缓存。
+        const auto children = m_Context->GetEntityChildren(entity);
         const bool hasChildren = filtering
                 ? std::any_of(children.begin(), children.end(), [this](UUID child) { return m_FilteredEntities.count(child); })
                 : !children.empty();
@@ -622,8 +745,10 @@ namespace Himii
         const bool isOrphanUserInterface =
                 isUserInterfaceEntity && !m_Context->IsEntityUnderCanvas(entity);
 
+        m_VisibleRows.push_back(entity);
+        const bool selected = m_SelectedHandles.count(static_cast<uint32_t>(entity)) != 0;
         ImGuiTreeNodeFlags flags =
-                ((m_SelectionContext == entity) ? ImGuiTreeNodeFlags_Selected : 0) | ImGuiTreeNodeFlags_OpenOnArrow;
+                (selected ? ImGuiTreeNodeFlags_Selected : 0) | ImGuiTreeNodeFlags_OpenOnArrow;
         flags |= ImGuiTreeNodeFlags_SpanFullWidth | ImGuiTreeNodeFlags_DrawLinesToNodes
                  | ImGuiTreeNodeFlags_FramePadding;
         const bool renaming = m_RenameTarget == entityIdentifier;
@@ -633,7 +758,7 @@ namespace Himii
             flags |= ImGuiTreeNodeFlags_Leaf;
         else if (filtering && m_ExpandSearchResults)
             ImGui::SetNextItemOpen(true);
-        else if (m_FocusRename)
+        else if (m_FocusRename || m_RevealSelection)
         {
             for (Entity parent = m_Context->GetParentEntity(m_SelectionContext); parent;
                  parent = m_Context->GetParentEntity(parent))
@@ -675,8 +800,14 @@ namespace Himii
         if (ImGui::IsItemHovered() && isOrphanUserInterface)
             ImGui::SetTooltip("UI entities only render under a Canvas. Drag onto Canvas.");
 
-        if (ImGui::IsItemClicked())
-            m_SelectionContext = entity;
+        if (m_RevealSelection && entity == m_SelectionContext)
+        {
+            if (!ImGui::IsItemVisible())
+                ImGui::SetScrollHereY(0.5f);
+            m_RevealSelection = false;
+        }
+        if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
+            m_ClickedRow = entity;
 
         if (!renaming && ImGui::BeginDragDropSource(ImGuiDragDropFlags_None))
         {
@@ -778,20 +909,9 @@ namespace Himii
 
         if (entityDeleted)
         {
-            if (m_CommandHistory)
-            {
-                auto onEntityRestored = [this](Entity restoredEntity)
-                {
-                    m_SelectionContext = restoredEntity;
-                };
-                m_CommandHistory->Execute(
-                    CreateScope<DeleteEntityCommand>(m_Context, entity, onEntityRestored));
-            }
-            else
-                m_Context->DestroyEntity(entity);
-
-            if (m_SelectionContext == entity)
-                m_SelectionContext = {};
+            if (!selected)
+                SetSelectedEntity(entity);
+            m_DeleteRequested = true;
         }
     }
 
@@ -880,7 +1000,38 @@ namespace Himii
             m_TileMapEditorRequest = handle;
         };
 
+        const bool spatial = entity.HasComponent<TransformComponent>();
+        const bool rectangle = entity.HasComponent<RectTransformComponent>() && !entity.HasComponent<CanvasComponent>();
+        const auto before = spatial ? entity.GetComponent<TransformComponent>() : TransformComponent{};
+        const auto layout = rectangle ? entity.GetComponent<RectTransformComponent>() : RectTransformComponent{};
         ComponentInspectorRegistry::Get().DrawAll(componentInspectorDrawContext);
+
+        // 控件的激活与释放通常跨越多帧，只在本次交互内合并预览变化。
+        Scope<IEditorCommand> change;
+        if (spatial && entity.HasComponent<TransformComponent>())
+        {
+            const auto &after = entity.GetComponent<TransformComponent>();
+            if (before.Position != after.Position || before.Rotation != after.Rotation || before.Scale != after.Scale)
+                change = CreateScope<ModifyTransformCommand>(m_Context, entity.GetUUID(), before, after);
+        }
+        if (rectangle && entity.HasComponent<RectTransformComponent>())
+        {
+            const auto &after = entity.GetComponent<RectTransformComponent>();
+            if (layout.AnchorMinimum != after.AnchorMinimum || layout.AnchorMaximum != after.AnchorMaximum
+                || layout.Pivot != after.Pivot || layout.AnchoredPosition != after.AnchoredPosition
+                || layout.RotationRadians != after.RotationRadians || layout.SizeDelta != after.SizeDelta)
+                change = CreateScope<ModifyRectTransformCommand>(m_Context, entity.GetUUID(), layout, after);
+        }
+        if (change)
+        {
+            m_Context->NotifyEntityLocalTransformChanged(entity);
+            if (m_CommandHistory && (!m_PendingInspectorChange || !m_PendingInspectorChange->TryMerge(*change)))
+            {
+                if (m_PendingInspectorChange)
+                    m_CommandHistory->Execute(std::move(m_PendingInspectorChange));
+                m_PendingInspectorChange = std::move(change);
+            }
+        }
 
         ImGui::Spacing();
         const float available = ImGui::GetContentRegionAvail().x;
@@ -1038,6 +1189,8 @@ namespace Himii
             if (ImGui::MenuItem(entryName.c_str()))
             {
                 entity.AddComponent<T>();
+                if (m_CommandHistory)
+                    m_CommandHistory->Execute(ComponentPresenceCommand::Capture<T>(m_Context, entity, true));
                 ImGui::CloseCurrentPopup();
             }
         }

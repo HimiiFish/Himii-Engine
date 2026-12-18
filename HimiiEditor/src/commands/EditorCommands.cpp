@@ -4,6 +4,66 @@
 
 namespace Himii
 {
+    auto ComponentPresenceCommand::Factories() -> std::unordered_map<std::string, Factory> &
+    {
+        static std::unordered_map<std::string, Factory> factories;
+        return factories;
+    }
+
+    Scope<IEditorCommand> ComponentPresenceCommand::CaptureRemoval(
+            const std::string &key, const Ref<Scene> &scene, Entity entity)
+    {
+        const auto iterator = Factories().find(key);
+        return iterator != Factories().end() ? iterator->second(scene, entity) : nullptr;
+    }
+
+    void ComponentPresenceCommand::Apply(bool present)
+    {
+        if (Entity entity = m_Scene->GetEntityByUUID(m_Identifier))
+        {
+            m_Apply(entity, present);
+            m_Scene->MarkEntityTransformDirty(entity);
+        }
+    }
+
+    void ComponentPresenceCommand::Execute()
+    {
+        if (!m_FirstExecution)
+            Apply(m_Added);
+        m_FirstExecution = false;
+    }
+
+    void ComponentPresenceCommand::Undo()
+    {
+        Apply(!m_Added);
+    }
+
+    void EditorCommandGroup::Add(Scope<IEditorCommand> command)
+    {
+        m_Commands.push_back(std::move(command));
+    }
+
+    void EditorCommandGroup::SetSelectionCallback(std::function<void(bool)> callback)
+    {
+        m_Select = std::move(callback);
+    }
+
+    void EditorCommandGroup::Execute()
+    {
+        for (auto &command : m_Commands)
+            command->Execute();
+        if (m_Select)
+            m_Select(true);
+    }
+
+    void EditorCommandGroup::Undo()
+    {
+        for (auto iterator = m_Commands.rbegin(); iterator != m_Commands.rend(); ++iterator)
+            (*iterator)->Undo();
+        if (m_Select)
+            m_Select(false);
+    }
+
     CreateEntityCommand::CreateEntityCommand(const Ref<Scene>& scene,
                                              CreateEntityFunction createEntityFunction)
         : m_Scene(scene)
@@ -15,7 +75,7 @@ namespace Himii
     {
         if (!m_EntitySnapshotYaml.empty())
         {
-            EntitySnapshot::Restore(m_Scene, m_EntitySnapshotYaml);
+            EntitySnapshot::RestoreSubtree(m_Scene, m_EntitySnapshotYaml);
             return;
         }
 
@@ -30,7 +90,7 @@ namespace Himii
         if (!entity)
             return;
 
-        m_EntitySnapshotYaml = EntitySnapshot::Serialize(entity);
+        m_EntitySnapshotYaml = EntitySnapshot::SerializeSubtree(m_Scene, entity);
         m_Scene->DestroyEntity(entity);
     }
 
@@ -213,6 +273,8 @@ namespace Himii
         m_IsUserInterface = child.HasComponent<RectTransformComponent>();
         Entity parentBefore = scene->GetParentEntity(child);
         m_ParentBeforeIdentifier = parentBefore ? parentBefore.GetUUID() : UUID(0);
+        if (child.HasComponent<RelationshipComponent>())
+            m_PreviousSiblingIndex = child.GetComponent<RelationshipComponent>().SiblingIndex;
 
         if (m_IsUserInterface)
             m_RectTransformBefore = child.GetComponent<RectTransformComponent>();
@@ -236,6 +298,7 @@ namespace Himii
             childEntity.GetComponent<TransformComponent>() = localTransform;
 
         m_Scene->SetEntityParent(childEntity, parentEntity, false);
+        m_Scene->NotifyEntityLocalTransformChanged(childEntity);
     }
 
     void ReparentEntityCommand::Execute()
@@ -246,7 +309,14 @@ namespace Himii
         if (!childEntity)
             return;
 
-        m_Scene->SetEntityParent(childEntity, parentEntity, m_KeepWorldPosition);
+        if (m_HasAppliedParent)
+        {
+            ApplyParent(m_ParentAfterIdentifier, m_LocalTransformAfter, m_RectTransformAfter, m_IsUserInterface);
+            return;
+        }
+        if (!m_Scene->SetEntityParent(childEntity, parentEntity, m_KeepWorldPosition))
+            return;
+        m_HasAppliedParent = true;
 
         if (m_IsUserInterface)
             m_RectTransformAfter = childEntity.GetComponent<RectTransformComponent>();
@@ -256,10 +326,18 @@ namespace Himii
 
     void ReparentEntityCommand::Undo()
     {
+        if (!m_HasAppliedParent)
+            return;
         if (m_IsUserInterface)
             ApplyParent(m_ParentBeforeIdentifier, {}, m_RectTransformBefore, true);
         else
             ApplyParent(m_ParentBeforeIdentifier, m_LocalTransformBefore, {}, false);
+        Entity child = m_Scene->GetEntityByUUID(m_ChildIdentifier);
+        if (child && child.HasComponent<RelationshipComponent>())
+        {
+            child.GetComponent<RelationshipComponent>().SiblingIndex = m_PreviousSiblingIndex;
+            m_Scene->RebuildHierarchyCache();
+        }
     }
 
     InstantiatePrefabCommand::InstantiatePrefabCommand(const Ref<Scene>& scene, UUID rootIdentifier)

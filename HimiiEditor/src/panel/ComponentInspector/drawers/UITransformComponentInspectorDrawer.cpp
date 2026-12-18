@@ -2,8 +2,6 @@
 #include "panel/ComponentInspector/ComponentInspectorHeader.h"
 #include "panel/ComponentInspector/ComponentInspectorRegistry.h"
 #include "InspectorControls.h"
-#include "commands/EditorCommandHistory.h"
-#include "commands/EditorCommands.h"
 
 #include "World/Scene/Components.h"
 
@@ -44,93 +42,22 @@ namespace Himii
                     return;
                 }
 
-                RectTransformComponent transformBeforeEdit = component;
-                bool transformEditCaptured = false;
-
-                auto beginTransformEdit = [&]()
-                {
-                    if (!transformEditCaptured)
-                    {
-                        transformBeforeEdit = component;
-                        transformEditCaptured = true;
-                    }
-                };
-
-                auto notifyTransformPreview = [&]()
-                {
-                    if (drawContext.scene)
-                        drawContext.scene->MarkEntityTransformDirty(drawContext.entity);
-                };
-
-                auto endTransformEdit = [&]()
-                {
-                    notifyTransformPreview();
-
-                    if (!transformEditCaptured || drawContext.commandHistory == nullptr)
-                    {
-                        transformEditCaptured = false;
-                        return;
-                    }
-
-                    RectTransformComponent transformAfterEdit = component;
-                    if (transformBeforeEdit.AnchorMinimum != transformAfterEdit.AnchorMinimum
-                        || transformBeforeEdit.AnchorMaximum != transformAfterEdit.AnchorMaximum
-                        || transformBeforeEdit.Pivot != transformAfterEdit.Pivot
-                        || transformBeforeEdit.AnchoredPosition != transformAfterEdit.AnchoredPosition
-                        || transformBeforeEdit.RotationRadians
-                                != transformAfterEdit.RotationRadians
-                        || transformBeforeEdit.SizeDelta != transformAfterEdit.SizeDelta)
-                    {
-                        drawContext.commandHistory->Execute(CreateScope<ModifyRectTransformCommand>(
-                            drawContext.scene,
-                            drawContext.entity.GetUUID(),
-                            transformBeforeEdit,
-                            transformAfterEdit));
-                    }
-                    transformEditCaptured = false;
-                };
-
                 DrawInspectorSectionHeader("Anchors");
-                DrawVec2AxisControl(
-                        "Anchor Minimum", component.AnchorMinimum, 0.5f,
-                        beginTransformEdit, endTransformEdit);
-                component.AnchorMinimum = glm::clamp(
-                        component.AnchorMinimum, glm::vec2(0.0f), glm::vec2(1.0f));
-
-                DrawVec2AxisControl(
-                        "Anchor Maximum", component.AnchorMaximum, 0.5f,
-                        beginTransformEdit, endTransformEdit);
-                component.AnchorMaximum = glm::clamp(
-                        component.AnchorMaximum, component.AnchorMinimum, glm::vec2(1.0f));
+                DrawVec2AxisControl("Anchor Minimum", component.AnchorMinimum, 0.5f);
+                component.AnchorMinimum = glm::clamp(component.AnchorMinimum, glm::vec2(0.0f), glm::vec2(1.0f));
+                DrawVec2AxisControl("Anchor Maximum", component.AnchorMaximum, 0.5f);
+                component.AnchorMaximum = glm::clamp(component.AnchorMaximum, component.AnchorMinimum, glm::vec2(1.0f));
 
                 DrawInspectorSectionHeader("Transform");
-                DrawVec2AxisControl(
-                        "Pivot", component.Pivot, 0.5f,
-                        beginTransformEdit, endTransformEdit);
-                component.Pivot = glm::clamp(
-                        component.Pivot, glm::vec2(0.0f), glm::vec2(1.0f));
-
-                DrawVec2AxisControl(
-                        "Anchored Position", component.AnchoredPosition, 0.0f,
-                        beginTransformEdit, endTransformEdit);
+                DrawVec2AxisControl("Pivot", component.Pivot, 0.5f);
+                component.Pivot = glm::clamp(component.Pivot, glm::vec2(0.0f), glm::vec2(1.0f));
+                DrawVec2AxisControl("Anchored Position", component.AnchoredPosition, 0.0f);
 
                 float rotationDegrees = glm::degrees(component.RotationRadians);
-                DrawFloatControl(
-                    "Rotation", rotationDegrees, 0.1f, 0.0f, 0.0f,
-                    beginTransformEdit,
-                    [&]()
-                    {
-                        component.RotationRadians = glm::radians(rotationDegrees);
-                        endTransformEdit();
-                    });
-                component.RotationRadians = glm::radians(rotationDegrees);
-
-                DrawVec2AxisControl(
-                        "Size Delta", component.SizeDelta, 100.0f,
-                        beginTransformEdit, endTransformEdit);
-
-                if (transformEditCaptured)
-                    notifyTransformPreview();
+                DrawFloatControl("Rotation", rotationDegrees, 0.1f);
+                if (rotationDegrees != glm::degrees(component.RotationRadians))
+                    component.RotationRadians = glm::radians(rotationDegrees);
+                DrawVec2AxisControl("Size Delta", component.SizeDelta, 100.0f);
             },
             [&]() { drawContext.entity.RemoveComponent<RectTransformComponent>(); });
     }
