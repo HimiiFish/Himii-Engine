@@ -36,6 +36,12 @@ plugins:
   - search
   - tags
 
+extra_css:
+  - stylesheets/roadmap.css
+
+extra_javascript:
+  - roadmap.js
+
 extra:
   css:
     - stylesheets/extra.css
