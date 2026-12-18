@@ -607,10 +607,7 @@ namespace Himii
 
                 if (ScriptCompiler::GetLastExitCode() != 0)
                 {
-                    errorMessage = "Release GameAssembly compile failed. See Console for details.";
-                    const std::string compileLog = ScriptCompiler::GetLastLog();
-                    if (!compileLog.empty())
-                        HIMII_CORE_ERROR("Release compile log:\n{0}", compileLog);
+                    errorMessage = "Release GameAssembly compilation failed. See Console > Build Output.";
                     FinishSession(MakeFailure(errorMessage));
                     outProgress = {session.StageLabel, session.ProgressNormalized};
                     return false;

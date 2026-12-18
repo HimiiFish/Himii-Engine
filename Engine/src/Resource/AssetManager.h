@@ -29,6 +29,13 @@ namespace Himii
 
         AssetHandle ImportAsset(const std::filesystem::path &filepath);
 
+        /// 在资源目录内同级重命名，保留登记标识及旁路文件。路径均相对于项目资源目录。
+        bool RenameAsset(const std::filesystem::path& source, const std::filesystem::path& destination,
+                         std::string& errorMessage);
+        /// 在同一目录复制单个资源文件，为副本和纹理切片分配独立标识。目标必须不存在。
+        bool DuplicateAsset(const std::filesystem::path& source, const std::filesystem::path& destination,
+                            std::string& errorMessage);
+
         /// 仅查找 Registry，不创建新条目。
         AssetHandle FindAssetHandleByFilePath(const std::filesystem::path &filepath) const;
 
@@ -76,6 +83,7 @@ namespace Himii
         void ResolveMaterialAlbedoTextureReference(MaterialAsset &materialAsset);
 
     private:
+        bool WriteAssetRegistry() const;
         void RegisterSpritesFromImportData(const TextureImportData& importData);
         void UnregisterSpritesForTexture(AssetHandle textureHandle);
 

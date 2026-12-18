@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <cstdint>
 #include <functional>
 #include <string>
 
@@ -20,6 +21,8 @@ namespace Himii
 
         static bool IsCompiling();
         static std::string GetLastLog();
+        /// 编译结束时更新批次号。仅在批次变化时复制该批次的完整输出和退出码。
+        static bool ReadLatestBuild(uint64_t& revision, std::string& output, int& exitCode);
         static int GetLastExitCode();
 
         /// 等待进行中的编译结束并终止 dotnet 子进程（编辑器退出时调用）。

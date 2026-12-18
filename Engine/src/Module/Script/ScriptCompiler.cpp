@@ -1,7 +1,10 @@
 #include "Hepch.h"
 #include "ScriptCompiler.h"
+#include "EngineCore/Core/ConsoleLog.h"
 
 #include <atomic>
+#include <charconv>
+#include <set>
 #include <mutex>
 #include <sstream>
 #include <thread>
@@ -20,6 +23,7 @@ namespace Himii
     {
         std::mutex s_LogMutex;
         std::string s_LastLog;
+        uint64_t s_BuildRevision = 0;
         std::atomic<bool> s_IsCompiling{false};
         std::atomic<int> s_LastExitCode{-1};
         std::atomic<bool> s_HasPendingResult{false};
@@ -28,6 +32,76 @@ namespace Himii
         ScriptCompiler::CompletionCallback s_PendingCallback;
         std::mutex s_CallbackMutex;
         std::thread s_BuildThread;
+
+        void PublishDiagnostics(const std::filesystem::path& projectPath, const std::string& output, int exitCode)
+        {
+            // dotnet 会在末尾再次列出诊断。只在本次编译内去重，保留原始输出。
+            std::set<std::string> published;
+            std::istringstream stream(output);
+            std::string line;
+            bool reportedError = false;
+            while (std::getline(stream, line))
+            {
+                const auto first = line.find_first_not_of(" \t");
+                if (first == std::string::npos)
+                    continue;
+                line.erase(0, first);
+                line.erase(line.find_last_not_of(" \t\r") + 1);
+                size_t diagnostic = 0;
+                LogLevel level = LogLevel::Info;
+                for (size_t position = 0; position < line.size(); ++position)
+                {
+                    if (position && line[position - 1] != ':')
+                        continue;
+                    const size_t start = line.find_first_not_of(" \t", position);
+                    if (start == std::string::npos)
+                        break;
+                    if (line.compare(start, 6, "error ") == 0 || line.compare(start, 6, "error:") == 0
+                        || line.compare(start, 7, "错误 ") == 0)
+                        level = LogLevel::Error;
+                    else if (line.compare(start, 8, "warning ") == 0 || line.compare(start, 8, "warning:") == 0
+                             || line.compare(start, 7, "警告 ") == 0)
+                        level = LogLevel::Warning;
+                    else
+                        continue;
+                    diagnostic = start;
+                    break;
+                }
+                if (level == LogLevel::Info || !published.insert(line).second)
+                    continue;
+
+                std::string file;
+                int number = 0;
+                const auto close = line.rfind(')', diagnostic);
+                if (close != std::string::npos)
+                {
+                    const auto open = line.rfind('(', close);
+                    if (open != std::string::npos && open > 0)
+                    {
+                        const auto parsed = std::from_chars(line.data() + open + 1, line.data() + close, number);
+                        if (parsed.ec == std::errc{} && number > 0 && (*parsed.ptr == ',' || *parsed.ptr == ')'))
+                        {
+                            try
+                            {
+                                const auto path = std::filesystem::u8path(line.substr(0, open));
+                                file = (projectPath.parent_path() / path).lexically_normal().u8string();
+                            }
+                            catch (const std::filesystem::filesystem_error&)
+                            {
+                                // 编译器输出编码与文件系统不一致时，保留整行诊断。
+                                number = 0;
+                            }
+                        }
+                    }
+                }
+                reportedError |= level == LogLevel::Error;
+                ConsoleLog::Push(level, file.empty() ? line : line.substr(diagnostic),
+                                 "External", "Compilation", file, number);
+            }
+            if (exitCode != 0 && !reportedError)
+                ConsoleLog::Push(LogLevel::Error, "Script compilation failed. See Build Output for details.",
+                                 "External", "Compilation");
+        }
 
         void DisableDotnetBuildServerForChildProcesses()
         {
@@ -222,9 +296,11 @@ namespace Himii
         }
 #endif
 
+        PublishDiagnostics(projectPath, output, exitCode);
         {
             std::lock_guard<std::mutex> lock(s_LogMutex);
             s_LastLog = std::move(output);
+            ++s_BuildRevision;
             s_LastExitCode.store(exitCode);
         }
 
@@ -280,6 +356,17 @@ namespace Himii
     {
         std::lock_guard<std::mutex> lock(s_LogMutex);
         return s_LastLog;
+    }
+
+    bool ScriptCompiler::ReadLatestBuild(uint64_t& revision, std::string& output, int& exitCode)
+    {
+        std::lock_guard<std::mutex> lock(s_LogMutex);
+        if (revision == s_BuildRevision)
+            return false;
+        output = s_LastLog;
+        exitCode = s_LastExitCode.load();
+        revision = s_BuildRevision;
+        return true;
     }
 
     int ScriptCompiler::GetLastExitCode()

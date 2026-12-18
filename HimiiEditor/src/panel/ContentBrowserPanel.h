@@ -7,6 +7,9 @@
 #include <filesystem>
 #include <functional>
 #include <unordered_map>
+#include <set>
+#include <vector>
+#include "Module/Particle/ParticleSystem.h"
 
 namespace Himii
 {
@@ -17,6 +20,13 @@ namespace Himii
         void OnImGuiRender();
 
         void Refresh();
+        /// 浏览器获得焦点时，编辑器应将资源快捷键交给此面板。
+        bool HasFocus() const { return m_HasFocus; }
+        /// 文件操作成功后传递原路径和新路径，均为项目资源目录内的绝对路径。
+        void SetOnAssetRenamed(std::function<void(const std::filesystem::path&, const std::filesystem::path&)> callback)
+        {
+            m_OnAssetRenamed = std::move(callback);
+        }
         void SetOnScriptChanged(std::function<void()> callback) { m_OnScriptChanged = std::move(callback); }
         void SetPrefabDropEnabled(bool enabled) { m_PrefabDropEnabled = enabled; }
 
@@ -78,7 +88,7 @@ namespace Himii
             TileSet
         };
 
-        void DrawCreateMenu(const std::filesystem::path &targetDirectory);
+        void DrawCreateMenu(const std::filesystem::path &targetDirectory, bool nested = true);
         void BeginCreation(CreationType creationType, const std::filesystem::path &targetDirectory,
                            const char *defaultName);
         void DrawCreationModal();
@@ -117,7 +127,20 @@ namespace Himii
         void DrawTree(const std::filesystem::path& path, const std::filesystem::path& assetsPath);
         void RequestOpenScene(const std::filesystem::path& relativePath);
         bool TryAcceptPrefabDrop(const std::filesystem::path& directory);
-        void DrawContentDetailBar(float barWidth);
+        void DrawNavigation();
+        void DrawContentDetailBar();
+        void DrawAssetGrid();
+        void DrawAssetItem(size_t index, float width);
+        void DrawPreview(const std::filesystem::path& relativePath, AssetType type, bool directory,
+                         float left, float top, float size, bool hovered);
+        void Navigate(const std::filesystem::path& directory);
+        void RebuildEntries();
+        void OpenItem(const std::filesystem::path& path);
+        void DuplicateSelection(bool includeScripts = false);
+        void BeginRename(const std::filesystem::path& path);
+        void FinishRename();
+        void Remember(const std::filesystem::path& path);
+        void DrawShortcuts();
         bool IsOnPathToCurrentDirectory(const std::filesystem::path& path) const;
         static std::string TruncateTextToWidth(const char* text, float maxWidth);
         static bool ShouldHideFromContentBrowser(const std::filesystem::path& path);
@@ -130,9 +153,36 @@ namespace Himii
         StaticMeshImportDialogState m_StaticMeshImportDialogState{};
 
         std::function<void()> m_OnScriptChanged;
-        std::string m_SelectedItemDisplayName;
+        struct BrowserEntry
+        {
+            std::filesystem::path Path;
+            AssetType Type;
+            bool Directory;
+        };
+
+        std::function<void(const std::filesystem::path&, const std::filesystem::path&)> m_OnAssetRenamed;
+        std::vector<BrowserEntry> m_Entries;
+        std::vector<std::filesystem::path> m_Recent;
+        std::set<std::filesystem::path> m_Favorites, m_Selection;
+        std::filesystem::path m_SelectionAnchor, m_RenamePath, m_PendingDirectory;
+        std::array<char, 256> m_Search{};
+        std::array<char, 512> m_RenameText{};
+        std::string m_OperationError;
+        int m_TypeFilter = 0;
+        float m_ThumbnailSize = 80.0f;
+        bool m_ListView = false;
+        bool m_HasFocus = false;
+        bool m_FocusRename = false;
+        bool m_ConfirmScriptCopy = false;
+        bool m_RefreshEntries = true;
+        bool m_RefreshPreviews = false;
+        bool m_ScrollToTop = false;
+        double m_NextRefresh = 0;
+        std::unordered_map<uint64_t, std::array<float, 64>> m_Waveforms;
+        std::unordered_map<uint64_t, ParticleSystem> m_ParticlePreviews;
+        std::unordered_map<uint64_t, float> m_EmissionRemainders;
         bool m_ScrollToSelectedItem = false;
-        std::filesystem::path m_LastBrowsedDirectory;
+
         AssetHandle m_TextureInspectorRequest = 0;
         AssetHandle m_MaterialEditorRequest = 0;
         std::filesystem::path m_AnimationEditorRequest;

@@ -7,6 +7,8 @@
 #include <filesystem>
 #include <functional>
 #include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 namespace Himii
 {
@@ -72,14 +74,16 @@ namespace Himii
 
     private:
         template<typename T>
-        void DisplayAddComponentEntry(const std::string &entryName, const std::string &searchFilter = {});
+        void DisplayAddComponentEntry(Entity entity, const std::string &entryName, const std::string &searchFilter);
 
         void DrawEntityNode(Entity entity);
+        void DrawHierarchy();
+        void BeginRename(Entity entity);
         void DrawComponents(Entity entity);
         void DrawHierarchyRoots(bool userInterfaceEntities);
         void HandleEntityReparent(Entity draggedEntity, Entity newParentEntity);
         void DrawCreateEntityMenu(Entity parentEntity = {});
-        void DrawAddComponentMenu(bool useGroupedMenus, const std::string &searchFilter = {});
+        void DrawAddComponentMenu(Entity entity, const std::string &searchFilter = {});
         void CreateEntityFromMenu(
                 const std::string &baseName,
                 const std::function<Entity(const Ref<Scene>&, const std::string&)> &createEntityFunction,
@@ -90,6 +94,7 @@ namespace Himii
     private:
         Ref<Scene> m_Context;
         Entity m_SelectionContext;
+        UUID m_LockedEntityIdentifier = 0;
         std::unordered_map<std::string, Ref<Texture2D>> m_ComponentIcons;
         AssetHandle m_TileMapEditorRequest = 0;
         AssetHandle m_ParticleEmitterEditorRequest = 0;
@@ -101,6 +106,12 @@ namespace Himii
         bool m_PrefabAuthoringEnabled = true;
 
         std::string m_TagEditStartValue;
+        std::array<char, 128> m_EntitySearch{};
+        std::unordered_set<uint64_t> m_FilteredEntities;
+        bool m_ExpandSearchResults = false;
+        std::vector<char> m_RenameBuffer;
+        UUID m_RenameTarget = 0;
+        bool m_FocusRename = false;
         std::array<char, 128> m_AddComponentSearchBuffer{};
     };
 }

@@ -8,6 +8,10 @@
 #include "Module/Render/RenderCore/Camera.h"
 #include "Resource/AssetManager.h"
 
+#include "Project/Project.h"
+#include "World/Scene/PrefabSerializer.h"
+#include "World/Scene/SceneSerializer.h"
+#include "EngineCore/Core/Log.h"
 #include <cmath>
 #include <cstring>
 #include <deque>
@@ -26,9 +30,9 @@ namespace Himii
         constexpr float MaterialThumbnailBackgroundGreen = 42.0f / 255.0f;
         constexpr float MaterialThumbnailBackgroundBlue = 42.0f / 255.0f;
 
-        std::unordered_map<uint64_t, Ref<Texture2D>> s_MaterialThumbnailCache;
-        std::deque<AssetHandle> s_PendingMaterialThumbnailQueue;
-        std::unordered_set<uint64_t> s_PendingMaterialThumbnailKeys;
+        std::unordered_map<uint64_t, Ref<Texture2D>> s_AssetThumbnailCache;
+        std::deque<AssetHandle> s_PendingAssetThumbnailQueue;
+        std::unordered_set<uint64_t> s_PendingAssetThumbnailKeys;
 
         Ref<Framebuffer> s_MaterialThumbnailFramebuffer;
         Ref<MeshAsset> s_MaterialThumbnailSphereMesh;
@@ -142,17 +146,84 @@ namespace Himii
             }
         }
 
-        Ref<Texture2D> RenderMaterialThumbnail(AssetManager *assetManager, AssetHandle materialHandle)
+        Ref<Texture2D> RenderAssetThumbnail(AssetManager *assetManager, AssetHandle assetHandle)
         {
             EnsureMaterialThumbnailResources();
             if (!s_MaterialThumbnailFramebuffer || !s_MaterialThumbnailSphereMesh || !assetManager)
                 return nullptr;
 
-            // 确保材质与依赖贴图已加载。
-            assetManager->GetAsset(materialHandle);
+            const auto& metadata = assetManager->GetAssetRegistry().at(assetHandle);
+            Ref<Scene> previewScene;
+            Ref<MeshAsset> mesh = s_MaterialThumbnailSphereMesh;
+            glm::mat4 transform(1.0f);
+            std::vector<AssetHandle> materials{assetHandle};
+            if (metadata.Type == AssetType::Scene || metadata.Type == AssetType::Prefab)
+            {
+                // 预览只构造场景数据，不启动脚本、物理或音频。
+                previewScene = CreateRef<Scene>();
+                const auto path = Project::GetAssetFileSystemPath(metadata.FilePath);
+                if (metadata.Type == AssetType::Scene)
+                {
+                    if (!SceneSerializer(previewScene).Deserialize(path.string()))
+                        return nullptr;
+                }
+                else if (!PrefabSerializer::Instantiate(previewScene, path))
+                    return nullptr;
 
-            const SceneLightingParameters previousLighting = Renderer3D::GetSceneLighting();
-            const bool previousApplyDisplayEncoding = Renderer3D::GetApplyDisplayEncoding();
+                if (!previewScene->GetPrimaryCameraEntity())
+                {
+                    glm::vec3 lower(0), upper(0);
+                    bool first = true;
+                    for (auto identifier : previewScene->GetAllEntitiesWith<TransformComponent>())
+                    {
+                        const auto world = previewScene->GetEntityWorldTransformMatrix(Entity(identifier, previewScene.get()));
+                        const glm::vec3 center(world[3]);
+                        const glm::vec3 extent = (glm::abs(glm::vec3(world[0])) + glm::abs(glm::vec3(world[1]))
+                                                   + glm::abs(glm::vec3(world[2]))) * 0.5f;
+                        lower = first ? center - extent : glm::min(lower, center - extent);
+                        upper = first ? center + extent : glm::max(upper, center + extent);
+                        first = false;
+                    }
+                    Entity camera = previewScene->CreateEntity("Preview Camera");
+                    const float span = std::max(1.0f, glm::length(upper - lower));
+                    camera.GetComponent<TransformComponent>().Position = (lower + upper) * 0.5f + glm::vec3(0, 0, span);
+                    auto& component = camera.AddComponent<CameraComponent>();
+                    component.Primary = true;
+                    component.Camera.SetOrthographic(span * 1.2f, 0.01f, span * 3.0f);
+                }
+            }
+            else if (metadata.Type == AssetType::Mesh)
+            {
+                mesh = std::dynamic_pointer_cast<MeshAsset>(assetManager->GetAsset(assetHandle));
+                if (!mesh || mesh->Vertices.empty())
+                    return nullptr;
+                glm::vec3 lower = mesh->Vertices.front().Position, upper = lower;
+                for (const auto& vertex : mesh->Vertices)
+                {
+                    lower = glm::min(lower, vertex.Position);
+                    upper = glm::max(upper, vertex.Position);
+                }
+                const float diameter = std::max(0.0001f, glm::length(upper - lower));
+                transform = glm::rotate(transform, 0.32f, glm::vec3(1, 0, 0));
+                transform = glm::rotate(transform, -0.55f, glm::vec3(0, 1, 0));
+                transform = glm::scale(transform, glm::vec3(0.9f / diameter));
+                transform = glm::translate(transform, -(lower + upper) * 0.5f);
+                materials = mesh->DefaultMaterialHandles;
+            }
+            else if (metadata.Type != AssetType::Material || !assetManager->GetAsset(assetHandle))
+                return nullptr;
+
+            struct PreviewState
+            {
+                SceneLightingParameters Lighting = Renderer3D::GetSceneLighting();
+                bool DisplayEncoding = Renderer3D::GetApplyDisplayEncoding();
+                ~PreviewState()
+                {
+                    s_MaterialThumbnailFramebuffer->UnbindRestoringPrevious();
+                    Renderer3D::SetApplyDisplayEncoding(DisplayEncoding);
+                    Renderer3D::SetSceneLighting(Lighting);
+                }
+            } previousState;
             Renderer3D::SetSceneLighting(BuildStudioLighting());
             Renderer3D::SetApplyDisplayEncoding(true);
 
@@ -166,16 +237,17 @@ namespace Himii
             const glm::mat4 cameraWorldTransform = glm::inverse(
                     glm::lookAt(cameraEye, glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f)));
 
-            Renderer3D::BeginScene(previewCamera, cameraWorldTransform);
-            const std::vector<AssetHandle> materialHandles{materialHandle};
-            Renderer3D::DrawMeshAsset(s_MaterialThumbnailSphereMesh, materialHandles, glm::mat4(1.0f));
-            Renderer3D::EndScene();
+            if (previewScene)
+                previewScene->RenderGameView(MaterialThumbnailPixelSize, MaterialThumbnailPixelSize);
+            else
+            {
+                Renderer3D::BeginScene(previewCamera, cameraWorldTransform);
+                Renderer3D::DrawMeshAsset(mesh, materials, transform);
+                Renderer3D::EndScene();
+            }
 
             std::vector<uint8_t> rgbaBytes;
             s_MaterialThumbnailFramebuffer->ReadColorPixels(0, rgbaBytes);
-            s_MaterialThumbnailFramebuffer->UnbindRestoringPrevious();
-            Renderer3D::SetApplyDisplayEncoding(previousApplyDisplayEncoding);
-            Renderer3D::SetSceneLighting(previousLighting);
 
             if (rgbaBytes.size()
                 != static_cast<size_t>(MaterialThumbnailPixelSize) * MaterialThumbnailPixelSize * 4u)
@@ -189,71 +261,78 @@ namespace Himii
             return thumbnailTexture;
         }
 
-        void EnqueueMaterialThumbnail(AssetHandle materialHandle)
+        void EnqueueAssetThumbnail(AssetHandle assetHandle)
         {
-            const uint64_t cacheKey = static_cast<uint64_t>(materialHandle);
-            if (s_PendingMaterialThumbnailKeys.find(cacheKey) != s_PendingMaterialThumbnailKeys.end())
+            const uint64_t cacheKey = static_cast<uint64_t>(assetHandle);
+            if (s_PendingAssetThumbnailKeys.find(cacheKey) != s_PendingAssetThumbnailKeys.end())
                 return;
-            if (s_MaterialThumbnailCache.find(cacheKey) != s_MaterialThumbnailCache.end())
+            if (s_AssetThumbnailCache.find(cacheKey) != s_AssetThumbnailCache.end())
                 return;
 
-            s_PendingMaterialThumbnailKeys.insert(cacheKey);
-            s_PendingMaterialThumbnailQueue.push_back(materialHandle);
+            s_PendingAssetThumbnailKeys.insert(cacheKey);
+            s_PendingAssetThumbnailQueue.push_back(assetHandle);
         }
     }
 
-    Ref<Texture2D> GetOrCreateMaterialThumbnail(AssetManager *assetManager, AssetHandle materialHandle)
+    Ref<Texture2D> GetOrCreateAssetThumbnail(AssetManager *assetManager, AssetHandle assetHandle)
     {
-        if (materialHandle == 0 || !assetManager)
+        if (assetHandle == 0 || !assetManager)
             return nullptr;
 
-        const uint64_t cacheKey = static_cast<uint64_t>(materialHandle);
-        const auto cacheIterator = s_MaterialThumbnailCache.find(cacheKey);
-        if (cacheIterator != s_MaterialThumbnailCache.end())
+        const uint64_t cacheKey = static_cast<uint64_t>(assetHandle);
+        const auto cacheIterator = s_AssetThumbnailCache.find(cacheKey);
+        if (cacheIterator != s_AssetThumbnailCache.end())
             return cacheIterator->second;
 
-        EnqueueMaterialThumbnail(materialHandle);
+        EnqueueAssetThumbnail(assetHandle);
         return nullptr;
     }
 
-    void ProcessPendingMaterialThumbnails(AssetManager *assetManager, uint32_t maxGenerationsPerFrame)
+    void ProcessPendingAssetThumbnails(AssetManager *assetManager, uint32_t maxGenerationsPerFrame)
     {
         if (!assetManager || maxGenerationsPerFrame == 0)
             return;
 
         uint32_t generatedCount = 0;
-        while (generatedCount < maxGenerationsPerFrame && !s_PendingMaterialThumbnailQueue.empty())
+        while (generatedCount < maxGenerationsPerFrame && !s_PendingAssetThumbnailQueue.empty())
         {
-            const AssetHandle materialHandle = s_PendingMaterialThumbnailQueue.front();
-            s_PendingMaterialThumbnailQueue.pop_front();
-            const uint64_t cacheKey = static_cast<uint64_t>(materialHandle);
-            s_PendingMaterialThumbnailKeys.erase(cacheKey);
+            const AssetHandle assetHandle = s_PendingAssetThumbnailQueue.front();
+            s_PendingAssetThumbnailQueue.pop_front();
+            const uint64_t cacheKey = static_cast<uint64_t>(assetHandle);
+            s_PendingAssetThumbnailKeys.erase(cacheKey);
 
-            if (s_MaterialThumbnailCache.find(cacheKey) != s_MaterialThumbnailCache.end())
+            if (s_AssetThumbnailCache.find(cacheKey) != s_AssetThumbnailCache.end())
                 continue;
 
-            if (!assetManager->IsAssetHandleValid(materialHandle))
+            if (!assetManager->IsAssetHandleValid(assetHandle))
                 continue;
 
-            Ref<Texture2D> thumbnailTexture = RenderMaterialThumbnail(assetManager, materialHandle);
-            if (thumbnailTexture)
-                s_MaterialThumbnailCache.emplace(cacheKey, thumbnailTexture);
+            Ref<Texture2D> thumbnailTexture;
+            try
+            {
+                thumbnailTexture = RenderAssetThumbnail(assetManager, assetHandle);
+            }
+            catch (const std::exception& exception)
+            {
+                HIMII_CORE_WARNING("Thumbnail generation failed: {0}", exception.what());
+            }
+            s_AssetThumbnailCache.emplace(cacheKey, thumbnailTexture);
 
             ++generatedCount;
         }
     }
 
-    void InvalidateMaterialThumbnail(AssetHandle materialHandle)
+    void InvalidateMaterialThumbnail(AssetHandle assetHandle)
     {
-        const uint64_t cacheKey = static_cast<uint64_t>(materialHandle);
-        s_MaterialThumbnailCache.erase(cacheKey);
+        const uint64_t cacheKey = static_cast<uint64_t>(assetHandle);
+        s_AssetThumbnailCache.erase(cacheKey);
         // 允许重新入队；若仍在队列中则保留，下一轮生成会覆盖缺失缓存。
     }
 
-    void ClearMaterialThumbnailCache()
+    void ClearAssetThumbnailCache()
     {
-        s_MaterialThumbnailCache.clear();
-        s_PendingMaterialThumbnailQueue.clear();
-        s_PendingMaterialThumbnailKeys.clear();
+        s_AssetThumbnailCache.clear();
+        s_PendingAssetThumbnailQueue.clear();
+        s_PendingAssetThumbnailKeys.clear();
     }
 }

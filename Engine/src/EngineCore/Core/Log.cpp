@@ -77,7 +77,10 @@ namespace Himii
         else if (s_ClientLogger)
             s_ClientLogger->log(ConvertLogLevel(level), formatted);
 
-        ConsoleLog::Push(level, message, source);
+        if (source == "Script")
+            ConsoleLog::Push(level, message, "Game", "Scripting");
+        else
+            ConsoleLog::Push(level, message, source);
     }
 
     void Log::Print(LogLevel level, const std::string &message, const char *file, const char *function, int line)
@@ -91,7 +94,24 @@ namespace Himii
                            : s_ClientLogger;
         logger->log(ConvertLogLevel(level), fullMessage);
 
-        ConsoleLog::Push(level, message, "Engine");
+        const std::string_view origin(file ? file : "");
+        const bool editor = origin.find("HimiiEditor") != std::string_view::npos;
+        const char* category = "General";
+        if (origin.find("BuildPipeline") != std::string_view::npos || message.rfind("Build Project", 0) == 0)
+            category = "Build";
+        else if (origin.find("Physics") != std::string_view::npos)
+            category = "Physics";
+        else if (origin.find("Audio") != std::string_view::npos)
+            category = "Audio";
+        else if (origin.find("Script") != std::string_view::npos)
+            category = "Scripting";
+        else if (origin.find("Asset") != std::string_view::npos || origin.find("Resource") != std::string_view::npos)
+            category = "Asset";
+        else if (origin.find("Render") != std::string_view::npos || origin.find("Shader") != std::string_view::npos)
+            category = "Rendering";
+        else if (origin.find("Scene") != std::string_view::npos)
+            category = "Scene";
+        ConsoleLog::Push(level, message, editor ? "Editor" : "Engine", category, file ? file : "", line);
     }
 
     void Log::Assert(bool condition, const std::string &message, const char *file, const char *function, int line)

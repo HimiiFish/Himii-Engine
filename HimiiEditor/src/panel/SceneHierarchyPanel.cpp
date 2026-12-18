@@ -24,6 +24,24 @@ namespace Himii
 {
     namespace
     {
+        void DrawEntityIcon(ImVec2 center)
+        {
+            ImDrawList* drawing = ImGui::GetWindowDrawList();
+            const float unit = ImGui::GetFontSize() / 18.0f;
+            const float stroke = 1.4f * unit;
+            auto point = [&](float x, float y)
+            {
+                return ImVec2(center.x + x * unit, center.y + y * unit);
+            };
+            const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text, 0.75f);
+            const ImVec2 cube[] = {point(0, -8), point(7, -4), point(7, 4), point(0, 8),
+                                   point(-7, 4), point(-7, -4)};
+            drawing->AddPolyline(cube, IM_ARRAYSIZE(cube), color, ImDrawFlags_Closed, stroke);
+            drawing->AddLine(cube[5], center, color, stroke);
+            drawing->AddLine(cube[1], center, color, stroke);
+            drawing->AddLine(center, cube[3], color, stroke);
+        }
+
         bool ContainsCaseInsensitive(const std::string &text, const std::string &searchFilter)
         {
             if (searchFilter.empty())
@@ -67,6 +85,14 @@ namespace Himii
 
     void SceneHierarchyPanel::SetContext(const Ref<Scene> &context)
     {
+        if (m_Context != context)
+        {
+            m_LockedEntityIdentifier = 0;
+            m_SelectionContext = {};
+        }
+        m_RenameTarget = 0;
+        m_FocusRename = false;
+        m_EntitySearch.fill(0);
         m_Context = context;
         if (m_Context)
             m_Context->RebuildHierarchyCache();
@@ -112,15 +138,80 @@ namespace Himii
         }
     }
 
-    void SceneHierarchyPanel::OnImGuiRender()
+    void SceneHierarchyPanel::BeginRename(Entity entity)
     {
-        ImGui::Begin("Scene Hierarchy", nullptr, ImGuiWindowFlags_NoCollapse);
+        m_SelectionContext = entity;
+        m_RenameTarget = entity.GetUUID();
+        const auto& name = entity.GetComponent<TagComponent>().Tag;
+        m_RenameBuffer.assign(name.begin(), name.end());
+        m_RenameBuffer.resize(name.size() + 256, '\0');
+        m_FocusRename = true;
+    }
 
-        if (m_Context)
+    void SceneHierarchyPanel::DrawHierarchy()
+    {
+        const float buttonSize = ImGui::GetFrameHeight();
+        ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonSize - ImGui::GetStyle().ItemSpacing.x));
+        m_ExpandSearchResults = ImGui::InputTextWithHint("##EntitySearch", "Search entities...",
+                m_EntitySearch.data(), m_EntitySearch.size(), ImGuiInputTextFlags_EscapeClearsAll);
+        ImGui::SameLine();
+        if (ImGui::Button("+", ImVec2(buttonSize, buttonSize)))
+            ImGui::OpenPopup("CreateEntity");
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+            ImGui::SetTooltip("Create entity");
+        if (ImGui::BeginPopup("CreateEntity"))
         {
+            DrawCreateEntityMenu();
+            ImGui::EndPopup();
+        }
+
+        const std::string search = m_EntitySearch.data();
+        m_FilteredEntities.clear();
+        size_t matches = 0;
+        if (!search.empty())
+        {
+            auto entities = m_Context->GetAllEntitiesWith<TagComponent>();
+            for (auto handle : entities)
+            {
+                if (!ContainsCaseInsensitive(entities.get<TagComponent>(handle).Tag, search))
+                    continue;
+                ++matches;
+                Entity current(handle, m_Context.get());
+                while (current && m_FilteredEntities.insert(current.GetUUID()).second)
+                    current = m_Context->GetParentEntity(current);
+            }
+        }
+
+        if (m_SelectionContext && ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)
+            && !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F2, false)
+            && (search.empty() || m_FilteredEntities.count(m_SelectionContext.GetUUID())))
+            BeginRename(m_SelectionContext);
+
+        const float footerHeight = ImGui::GetTextLineHeightWithSpacing();
+        if (ImGui::BeginChild("##EntityTree", ImVec2(0, -footerHeight)))
+        {
+            // 搜索树使用独立的展开状态，清空搜索时恢复原来的层级视图。
+            ImGui::PushID(search.empty() ? "Hierarchy" : "SearchResults");
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4, 1));
+            ImGui::PushStyleColor(ImGuiCol_TreeLines, ImGui::GetColorU32(ImGuiCol_Text, 0.22f));
+            ImGui::PushStyleColor(ImGuiCol_Header, ImGui::GetStyle().Colors[ImGuiCol_HeaderActive]);
             DrawHierarchyRoots(false);
             DrawHierarchyRoots(true);
+            ImGui::PopStyleColor(2);
+            ImGui::PopStyleVar();
+            ImGui::PopID();
+
+            if (!search.empty() && matches == 0)
+                ImGui::TextDisabled("No matching entities");
+
+            if (ImGui::BeginPopupContextWindow(nullptr,
+                    ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems))
+            {
+                DrawCreateEntityMenu();
+                ImGui::EndPopup();
+            }
         }
+        ImGui::EndChild();
 
         if (ImGui::BeginDragDropTarget())
         {
@@ -133,27 +224,45 @@ namespace Himii
             ImGui::EndDragDropTarget();
         }
 
-        // 空白处才弹出创建菜单。盖在实体行上会抢走实体菜单，Save as Prefab 就出不来。
-        if (ImGui::BeginPopupContextWindow(
-                    nullptr, ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems))
-        {
-            DrawCreateEntityMenu();
-            ImGui::EndPopup();
-        }
+        const size_t total = m_Context->GetAllEntitiesWith<TagComponent>().size();
+        if (search.empty())
+            ImGui::TextDisabled("%zu %s", total, total == 1 ? "entity" : "entities");
+        else
+            ImGui::TextDisabled("%zu / %zu matched", matches, total);
+    }
+
+    void SceneHierarchyPanel::OnImGuiRender()
+    {
+        if (m_SelectionContext && (!m_Context || !m_Context->Registry().valid(static_cast<entt::entity>(m_SelectionContext))))
+            m_SelectionContext = {};
+
+        if (ImGui::Begin("Scene Hierarchy", nullptr, ImGuiWindowFlags_NoCollapse) && m_Context)
+            DrawHierarchy();
         ImGui::End();
 
         ImGui::Begin("Properties", nullptr, ImGuiWindowFlags_NoCollapse);
         BeginInspectorPropertiesStyle();
 
-        if (m_SelectionContext)
+        Entity inspectedEntity;
+        if (m_Context && static_cast<uint64_t>(m_LockedEntityIdentifier) != 0)
+            inspectedEntity = m_Context->GetEntityByUUID(m_LockedEntityIdentifier);
+        if (!inspectedEntity)
         {
-            DrawComponents(m_SelectionContext);
+            m_LockedEntityIdentifier = 0;
+            inspectedEntity = m_SelectionContext;
+        }
+        if (inspectedEntity)
+        {
+            ImGui::PushID(reinterpret_cast<void*>(static_cast<uintptr_t>(inspectedEntity.GetUUID())));
+            DrawComponents(inspectedEntity);
 
-            if (ImGui::BeginPopupContextWindow(0, 1))
+            if (ImGui::BeginPopupContextWindow("PropertiesMenu",
+                    ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems))
             {
-                DrawAddComponentMenu(true);
+                DrawAddComponentMenu(inspectedEntity);
                 ImGui::EndPopup();
             }
+            ImGui::PopID();
         }
 
         EndInspectorPropertiesStyle();
@@ -499,28 +608,69 @@ namespace Himii
         if (!entity)
             return;
 
+        const UUID entityIdentifier = entity.GetUUID();
+        const bool filtering = m_EntitySearch[0] != 0;
+        if (filtering && !m_FilteredEntities.count(entityIdentifier))
+            return;
+
         auto &tag = entity.GetComponent<TagComponent>().Tag;
         const std::vector<UUID>& children = m_Context->GetEntityChildren(entity);
-        const bool hasChildren = !children.empty();
+        const bool hasChildren = filtering
+                ? std::any_of(children.begin(), children.end(), [this](UUID child) { return m_FilteredEntities.count(child); })
+                : !children.empty();
         const bool isUserInterfaceEntity = entity.HasComponent<RectTransformComponent>();
         const bool isOrphanUserInterface =
                 isUserInterfaceEntity && !m_Context->IsEntityUnderCanvas(entity);
 
         ImGuiTreeNodeFlags flags =
                 ((m_SelectionContext == entity) ? ImGuiTreeNodeFlags_Selected : 0) | ImGuiTreeNodeFlags_OpenOnArrow;
-        flags |= ImGuiTreeNodeFlags_SpanAvailWidth;
+        flags |= ImGuiTreeNodeFlags_SpanFullWidth | ImGuiTreeNodeFlags_DrawLinesToNodes
+                 | ImGuiTreeNodeFlags_FramePadding;
+        const bool renaming = m_RenameTarget == entityIdentifier;
+        if (renaming)
+            flags |= ImGuiTreeNodeFlags_AllowOverlap;
         if (!hasChildren)
             flags |= ImGuiTreeNodeFlags_Leaf;
+        else if (filtering && m_ExpandSearchResults)
+            ImGui::SetNextItemOpen(true);
+        else if (m_FocusRename)
+        {
+            for (Entity parent = m_Context->GetParentEntity(m_SelectionContext); parent;
+                 parent = m_Context->GetParentEntity(parent))
+            {
+                if (parent == entity)
+                {
+                    ImGui::SetNextItemOpen(true);
+                    break;
+                }
+            }
+        }
+        else if (filtering)
+            flags |= ImGuiTreeNodeFlags_DefaultOpen;
 
-        if (isOrphanUserInterface)
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.55f, 0.2f, 1.0f));
-
-        const UUID entityIdentifier = entity.GetUUID();
-        bool opened = ImGui::TreeNodeEx(reinterpret_cast<void*>(static_cast<uintptr_t>(entityIdentifier)),
-                                        flags, "%s%s", tag.c_str(),
-                                        isOrphanUserInterface ? " (needs Canvas)" : "");
-        if (isOrphanUserInterface)
-            ImGui::PopStyleColor();
+        const float iconLeft = ImGui::GetCursorScreenPos().x + ImGui::GetTreeNodeToLabelSpacing();
+        const float fontSize = ImGui::GetFontSize();
+        const bool opened = ImGui::TreeNodeEx(reinterpret_cast<void*>(static_cast<uintptr_t>(entityIdentifier)),
+                                              flags, "%s", "");
+        const ImVec2 rowMinimum = ImGui::GetItemRectMin();
+        const ImVec2 rowMaximum = ImGui::GetItemRectMax();
+        const float middle = (rowMinimum.y + rowMaximum.y) * 0.5f;
+        const float labelLeft = iconLeft + fontSize + ImGui::GetStyle().ItemInnerSpacing.x;
+        if (ImGui::IsItemVisible())
+        {
+            DrawEntityIcon(ImVec2(iconLeft + fontSize * 0.5f, middle));
+            if (!renaming)
+            {
+                const ImU32 color = isOrphanUserInterface ? IM_COL32(255, 140, 51, 255)
+                                                         : ImGui::GetColorU32(ImGuiCol_Text);
+                ImGui::GetWindowDrawList()->AddText(ImVec2(labelLeft, middle - fontSize * 0.5f),
+                                                   color, tag.c_str());
+                if (isOrphanUserInterface)
+                    ImGui::GetWindowDrawList()->AddText(
+                            ImVec2(labelLeft + ImGui::CalcTextSize(tag.c_str()).x, middle - fontSize * 0.5f),
+                            color, " (needs Canvas)");
+            }
+        }
 
         if (ImGui::IsItemHovered() && isOrphanUserInterface)
             ImGui::SetTooltip("UI entities only render under a Canvas. Drag onto Canvas.");
@@ -528,7 +678,7 @@ namespace Himii
         if (ImGui::IsItemClicked())
             m_SelectionContext = entity;
 
-        if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_None))
+        if (!renaming && ImGui::BeginDragDropSource(ImGuiDragDropFlags_None))
         {
             ImGui::SetDragDropPayload(HierarchyEntityDragDropPayload, &entityIdentifier, sizeof(UUID));
             ImGui::TextUnformatted(tag.c_str());
@@ -549,6 +699,9 @@ namespace Himii
         bool entityDeleted = false;
         if (ImGui::BeginPopupContextItem())
         {
+            if (ImGui::MenuItem("Rename", "F2"))
+                BeginRename(entity);
+
             if (ImGui::BeginMenu("Create"))
             {
                 DrawCreateEntityMenu(entity);
@@ -585,6 +738,37 @@ namespace Himii
             ImGui::EndPopup();
         }
 
+        if (renaming)
+        {
+            const bool rowVisible = ImGui::IsRectVisible(rowMinimum, rowMaximum);
+            ImGui::SetCursorScreenPos(ImVec2(labelLeft, rowMinimum.y));
+            ImGui::SetNextItemWidth(std::max(1.0f, rowMaximum.x - labelLeft));
+            const bool focusing = m_FocusRename;
+            if (focusing)
+            {
+                if (!rowVisible)
+                    ImGui::SetScrollHereY();
+                ImGui::SetKeyboardFocusHere();
+                m_FocusRename = false;
+            }
+            const bool accepted = ImGui::InputText("##Rename", m_RenameBuffer.data(), m_RenameBuffer.size(),
+                    ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_EnterReturnsTrue);
+            const bool cancelled = ImGui::IsKeyPressed(ImGuiKey_Escape);
+            if (accepted || cancelled || (!focusing && !ImGui::IsItemActive()))
+            {
+                const std::string name = m_RenameBuffer.data();
+                if (!cancelled && name.find_first_not_of(" \t") != std::string::npos && name != tag)
+                {
+                    if (m_CommandHistory)
+                        m_CommandHistory->Execute(CreateScope<ModifyEntityTagCommand>(
+                                m_Context, entityIdentifier, tag, name));
+                    else
+                        tag = name;
+                }
+                m_RenameTarget = 0;
+            }
+        }
+
         if (opened)
         {
             for (UUID childIdentifier : children)
@@ -613,50 +797,49 @@ namespace Himii
 
     void SceneHierarchyPanel::DrawComponents(Entity entity)
     {
-        if (entity.HasComponent<TagComponent>())
-        {
-            auto &tag = entity.GetComponent<TagComponent>().Tag;
-
-            char buffer[256];
-            memset(buffer, 0, sizeof(buffer));
-
-            strcat(buffer, tag.c_str());
-            std::string tagBeforeInput = tag;
-            if (ImGui::InputText("##Tag", buffer, sizeof(buffer)))
-                tag = std::string(buffer);
-
-            if (ImGui::IsItemActivated())
-                m_TagEditStartValue = tagBeforeInput;
-
-            if (ImGui::IsItemDeactivatedAfterEdit() && m_CommandHistory)
-            {
-                if (tag != m_TagEditStartValue)
-                {
-                    m_CommandHistory->Execute(CreateScope<ModifyEntityTagCommand>(
-                        m_Context, entity.GetUUID(), m_TagEditStartValue, tag));
-                }
-            }
-        }
+        const float fontSize = ImGui::GetFontSize();
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6, 5));
+        const float height = ImGui::GetFrameHeight();
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        DrawEntityIcon(ImVec2(origin.x + fontSize * 0.5f, origin.y + height * 0.5f));
+        ImGui::Dummy(ImVec2(fontSize, height));
         ImGui::SameLine();
-        if (ImGui::Button("Add Component"))
+
+        auto& tag = entity.GetComponent<TagComponent>().Tag;
+        std::vector<char> buffer(tag.begin(), tag.end());
+        buffer.resize(tag.size() + 256, '\0');
+        ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - height - ImGui::GetStyle().ItemSpacing.x));
+        const bool edited = ImGui::InputText("##EntityName", buffer.data(), buffer.size());
+        if (ImGui::IsItemActivated())
+            m_TagEditStartValue = tag;
+        if (edited)
+            tag = buffer.data();
+        if (ImGui::IsItemDeactivatedAfterEdit() && tag != m_TagEditStartValue && m_CommandHistory)
+            m_CommandHistory->Execute(CreateScope<ModifyEntityTagCommand>(
+                    m_Context, entity.GetUUID(), m_TagEditStartValue, tag));
+
+        ImGui::SameLine();
+        const bool locked = static_cast<uint64_t>(m_LockedEntityIdentifier) != 0;
+        if (DrawEditorToggleButton("##LockInspector", locked, ImVec2(height, height),
+                                   locked ? "Unlock Properties" : "Lock Properties to this entity"))
+            m_LockedEntityIdentifier = locked ? UUID(0) : entity.GetUUID();
+        const ImVec2 minimum = ImGui::GetItemRectMin();
+        const float unit = height / 24.0f;
+        auto point = [minimum, unit](float x, float y)
         {
-            m_AddComponentSearchBuffer.fill('\0');
-            ImGui::OpenPopup("AddComponent");
-        }
-
-        if (ImGui::BeginPopup("AddComponent"))
-        {
-            ImGui::SetNextItemWidth(280.0f);
-            ImGui::InputTextWithHint("##AddComponentSearch", "Search components...",
-                                     m_AddComponentSearchBuffer.data(),
-                                     m_AddComponentSearchBuffer.size());
-            ImGui::Separator();
-
-            const std::string searchFilter = m_AddComponentSearchBuffer.data();
-            DrawAddComponentMenu(searchFilter.empty(), searchFilter);
-
-            ImGui::EndPopup();
-        }
+            return ImVec2(minimum.x + x * unit, minimum.y + y * unit);
+        };
+        ImDrawList* drawing = ImGui::GetWindowDrawList();
+        const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
+        drawing->AddRect(point(6, 10), point(18, 20), color, 2 * unit, 0, 1.5f * unit);
+        drawing->AddLine(point(12, 14), point(12, 17), color, 1.5f * unit);
+        drawing->PathLineTo(point(8, 10));
+        drawing->PathArcTo(point(12, 7), 4 * unit, 3.14159265f, 6.28318531f);
+        if (locked)
+            drawing->PathLineTo(point(16, 10));
+        drawing->PathStroke(color, ImDrawFlags_None, 1.5f * unit);
+        ImGui::PopStyleVar();
+        ImGui::Spacing();
 
         ComponentInspectorDrawContext componentInspectorDrawContext;
         componentInspectorDrawContext.scene = m_Context;
@@ -698,60 +881,82 @@ namespace Himii
         };
 
         ComponentInspectorRegistry::Get().DrawAll(componentInspectorDrawContext);
+
+        ImGui::Spacing();
+        const float available = ImGui::GetContentRegionAvail().x;
+        const float width = std::min(available, fontSize * 15.0f);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (available - width) * 0.5f);
+        if (DrawEditorToggleButton("+  Add Component", ImGui::IsPopupOpen("AddComponent"),
+                                   ImVec2(width, height), nullptr))
+        {
+            m_AddComponentSearchBuffer.fill('\0');
+            ImGui::OpenPopup("AddComponent");
+        }
+        if (ImGui::BeginPopup("AddComponent"))
+        {
+            if (ImGui::IsWindowAppearing())
+                ImGui::SetKeyboardFocusHere();
+            ImGui::SetNextItemWidth(fontSize * 17.0f);
+            ImGui::InputTextWithHint("##AddComponentSearch", "Search components...",
+                                     m_AddComponentSearchBuffer.data(), m_AddComponentSearchBuffer.size());
+            ImGui::Separator();
+            DrawAddComponentMenu(entity, m_AddComponentSearchBuffer.data());
+            ImGui::EndPopup();
+        }
     }
 
-    void SceneHierarchyPanel::DrawAddComponentMenu(bool useGroupedMenus,
+    void SceneHierarchyPanel::DrawAddComponentMenu(Entity entity,
                                                    const std::string &searchFilter)
     {
-        if (!m_SelectionContext)
+        if (!entity)
             return;
 
         const bool userInterfaceEntity =
-                m_SelectionContext.HasComponent<RectTransformComponent>();
+                entity.HasComponent<RectTransformComponent>();
 
-        const auto drawRenderingEntries = [this, &searchFilter]()
+        const auto drawRenderingEntries = [this, entity, &searchFilter]()
         {
-            DisplayAddComponentEntry<CameraComponent>("Camera", searchFilter);
-            DisplayAddComponentEntry<SpriteRendererComponent>("Sprite Renderer", searchFilter);
-            DisplayAddComponentEntry<CircleRendererComponent>("Circle Renderer", searchFilter);
-            DisplayAddComponentEntry<MeshComponent>("Mesh Renderer", searchFilter);
-            DisplayAddComponentEntry<LightComponent>("Light", searchFilter);
-            DisplayAddComponentEntry<EnvironmentComponent>("Environment", searchFilter);
-            DisplayAddComponentEntry<ParticleEmitterComponent>("Particle Emitter", searchFilter);
+            DisplayAddComponentEntry<CameraComponent>(entity, "Camera", searchFilter);
+            DisplayAddComponentEntry<SpriteRendererComponent>(entity, "Sprite Renderer", searchFilter);
+            DisplayAddComponentEntry<CircleRendererComponent>(entity, "Circle Renderer", searchFilter);
+            DisplayAddComponentEntry<MeshComponent>(entity, "Mesh Renderer", searchFilter);
+            DisplayAddComponentEntry<LightComponent>(entity, "Light", searchFilter);
+            DisplayAddComponentEntry<EnvironmentComponent>(entity, "Environment", searchFilter);
+            DisplayAddComponentEntry<ParticleEmitterComponent>(entity, "Particle Emitter", searchFilter);
         };
-        const auto drawPhysicsEntries = [this, &searchFilter]()
+        const auto drawPhysicsEntries = [this, entity, &searchFilter]()
         {
-            DisplayAddComponentEntry<Rigidbody2DComponent>("Rigidbody 2D", searchFilter);
-            DisplayAddComponentEntry<BoxCollider2DComponent>("Box Collider 2D", searchFilter);
-            DisplayAddComponentEntry<CircleCollider2DComponent>("Circle Collider 2D", searchFilter);
+            DisplayAddComponentEntry<Rigidbody2DComponent>(entity, "Rigidbody 2D", searchFilter);
+            DisplayAddComponentEntry<BoxCollider2DComponent>(entity, "Box Collider 2D", searchFilter);
+            DisplayAddComponentEntry<CircleCollider2DComponent>(entity, "Circle Collider 2D", searchFilter);
         };
-        const auto drawAnimationEntries = [this, &searchFilter]()
+        const auto drawAnimationEntries = [this, entity, &searchFilter]()
         {
-            DisplayAddComponentEntry<SpriteAnimationComponent>("Sprite Animation", searchFilter);
+            DisplayAddComponentEntry<SpriteAnimationComponent>(entity, "Sprite Animation", searchFilter);
         };
-        const auto drawTilemapEntries = [this, &searchFilter]()
+        const auto drawTilemapEntries = [this, entity, &searchFilter]()
         {
-            DisplayAddComponentEntry<TilemapComponent>("Tilemap", searchFilter);
-            DisplayAddComponentEntry<TilemapCollider2DComponent>("Tilemap Collider 2D", searchFilter);
+            DisplayAddComponentEntry<TilemapComponent>(entity, "Tilemap", searchFilter);
+            DisplayAddComponentEntry<TilemapCollider2DComponent>(entity, "Tilemap Collider 2D", searchFilter);
         };
-        const auto drawScriptingEntries = [this, &searchFilter]()
+        const auto drawScriptingEntries = [this, entity, &searchFilter]()
         {
-            DisplayAddComponentEntry<ScriptComponent>("Script", searchFilter);
+            DisplayAddComponentEntry<ScriptComponent>(entity, "Script", searchFilter);
         };
-        const auto drawAudioEntries = [this, &searchFilter]()
+        const auto drawAudioEntries = [this, entity, &searchFilter]()
         {
-            DisplayAddComponentEntry<SoundPlayerComponent>("Sound Player", searchFilter);
+            DisplayAddComponentEntry<SoundPlayerComponent>(entity, "Sound Player", searchFilter);
         };
-        const auto drawUserInterfaceEntries = [this, &searchFilter]()
+        const auto drawUserInterfaceEntries = [this, entity, &searchFilter]()
         {
             if (!m_Context->FindCanvasEntity())
-                DisplayAddComponentEntry<CanvasComponent>("Canvas", searchFilter);
-            DisplayAddComponentEntry<UIImageComponent>("Image", searchFilter);
-            DisplayAddComponentEntry<UITextComponent>("Text", searchFilter);
-            DisplayAddComponentEntry<UIButtonComponent>("Button", searchFilter);
+                DisplayAddComponentEntry<CanvasComponent>(entity, "Canvas", searchFilter);
+            DisplayAddComponentEntry<UIImageComponent>(entity, "Image", searchFilter);
+            DisplayAddComponentEntry<UITextComponent>(entity, "Text", searchFilter);
+            DisplayAddComponentEntry<UIButtonComponent>(entity, "Button", searchFilter);
         };
 
-        if (!useGroupedMenus)
+        if (!searchFilter.empty())
         {
             if (userInterfaceEntity)
             {
@@ -824,15 +1029,15 @@ namespace Himii
     }
 
     template<typename T>
-    void SceneHierarchyPanel::DisplayAddComponentEntry(const std::string &entryName,
+    void SceneHierarchyPanel::DisplayAddComponentEntry(Entity entity, const std::string &entryName,
                                                        const std::string &searchFilter)
     {
-        if (!m_SelectionContext.HasComponent<T>()
+        if (!entity.HasComponent<T>()
             && ContainsCaseInsensitive(entryName, searchFilter))
         {
             if (ImGui::MenuItem(entryName.c_str()))
             {
-                m_SelectionContext.AddComponent<T>();
+                entity.AddComponent<T>();
                 ImGui::CloseCurrentPopup();
             }
         }

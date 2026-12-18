@@ -2,7 +2,6 @@
 #include "EditorLayoutDefaults.h"
 #include "imgui.h"
 #include "imgui_internal.h"
-#include "EngineCore/Core/ConsoleLog.h"
 #include "EngineCore/Core/FileSystem.h"
 #include "Module/Script/ScriptEngine.h"
 #include "World/Scene/PrefabSerializer.h"
@@ -43,6 +42,7 @@
 #include "Module/Render/RHI/RenderCommand.h"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <GLFW/glfw3.h>
@@ -189,9 +189,6 @@ namespace Himii
             case EditorStartupLoadingStep::ToolbarIcons:
             {
                 m_StartupStatusMessage = "正在加载编辑器图标…";
-                m_IconPlay = Texture2D::Create("resources/icons/play.png");
-                m_IconStop = Texture2D::Create("resources/icons/stop.png");
-                m_IconSimulate = Texture2D::Create("resources/icons/simulate.png");
                 m_IconLightGizmo = Texture2D::Create("resources/icons/Component_Light.png");
                 m_IconCameraGizmo = Texture2D::Create("resources/icons/Component_Camera.png");
                 m_StartupProgress = 0.15f;
@@ -266,6 +263,28 @@ namespace Himii
                     EditorExternalFileDrop::Install(window);
 
                 m_ContentBrowserPanel.SetOnScriptChanged([this]() { MarkScriptsDirtyFromWatcher(); });
+                m_ContentBrowserPanel.SetOnAssetRenamed([this](const std::filesystem::path& original,
+                                                               const std::filesystem::path& destination)
+                {
+                    auto updatePath = [&](std::filesystem::path& path)
+                    {
+                        const auto suffix = path.lexically_relative(original);
+                        if (suffix.empty() || *suffix.begin() == "..")
+                            return false;
+                        path = suffix == "." ? destination : destination / suffix;
+                        return true;
+                    };
+                    updatePath(m_EditorScenePath);
+                    auto& startScene = Project::GetConfig().StartScene;
+                    auto absoluteStartScene = Project::GetAssetFileSystemPath(startScene);
+                    if (!startScene.empty() && updatePath(absoluteStartScene))
+                    {
+                        startScene = absoluteStartScene.lexically_relative(Project::GetAssetDirectory());
+                        if (!Project::SaveActive(m_ActiveProjectFilePath))
+                            HIMII_CORE_ERROR("Could not save the new start scene path.");
+                    }
+                    UpdateMainWindowTitle();
+                });
                 m_StartupProgress = 0.75f;
                 m_StartupLoadingStep = EditorStartupLoadingStep::ProjectData;
                 break;
@@ -793,13 +812,8 @@ namespace Himii
             ImGui::Text("Face Count: %d", stats3D.GetTotalIndexCount() / 3);
             ImGui::End();
 
-            ImGui::Begin("Settings");
-            ImGui::Checkbox("Show physics colliders", &m_ShowPhysicsColliders);
-
-            ImGui::End();
-
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{0, 0});
-            ImGui::Begin("ViewPort");
+            const bool viewportVisible = ImGui::Begin("ViewPort");
             auto viewportMinRegion = ImGui::GetWindowContentRegionMin();
             auto viewportMaxRegion = ImGui::GetWindowContentRegionMax();
             auto viewportOffset = ImGui::GetWindowPos();
@@ -1153,8 +1167,9 @@ namespace Himii
                     HandleTilemapScenePaint(false);
             }
 
-            // ImGui::End();
             ImGui::PopStyleVar();
+            if (viewportVisible)
+                DrawViewportTools();
 
             UI_Toolbar();
 
@@ -1321,7 +1336,7 @@ namespace Himii
             // Scene Command
             case Key::D:
             {
-                if (control)
+                if (control && !m_ContentBrowserPanel.HasFocus() && !ImGui::GetIO().WantTextInput)
                 {
                     OnDuplicateEntity();
                 }
@@ -1354,7 +1369,7 @@ namespace Himii
             }
             case Key::Delete:
             {
-                if (m_SceneState == SceneState::Edit
+                if (!m_ContentBrowserPanel.HasFocus() && m_SceneState == SceneState::Edit
                     && Application::Get().GetImGuiLayer()->GetActiveWidgetID() == 0)
                 {
                     Entity selectedEntity = m_SceneHierarchyPanel.GetSelectedEntity();
@@ -1504,6 +1519,82 @@ namespace Himii
         const FramebufferSpecification &specification = m_GameDisplayFramebuffer->GetSpecification();
         if (specification.Width != width || specification.Height != height)
             m_GameDisplayFramebuffer->Resize(width, height);
+    }
+
+    void EditorLayer::DrawViewportTools()
+    {
+        const float size = ImGui::GetFrameHeight();
+        const float margin = size * 0.32f;
+        const ImVec2 dimensions(2.0f * size + 6.0f, size + 4.0f);
+        if (m_ViewportSize.x < dimensions.x + margin || m_ViewportSize.y < dimensions.y + margin)
+            return;
+
+        // 独立子窗口让视口拾取、地图笔刷和变换工具避开按钮区域。
+        ImGui::SetCursorScreenPos(ImVec2(m_ViewportBounds[1].x - dimensions.x - margin,
+                                         m_ViewportBounds[0].y + margin));
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 4.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(2, 2));
+        ImGui::SetNextWindowBgAlpha(0.94f);
+        const bool visible = ImGui::BeginChild("##ViewportTools", dimensions,
+                ImGuiChildFlags_AlwaysUseWindowPadding,
+                ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::PopStyleVar(2);
+        if (visible)
+        {
+            ImDrawList* drawList = ImGui::GetWindowDrawList();
+            const float unit = size / 24.0f;
+            const float stroke = 1.5f * unit;
+            auto button = [size](const char* identifier, bool selected, const char* tooltip)
+            {
+                ImGui::PushStyleColor(ImGuiCol_Button, selected
+                        ? ImGui::GetStyle().Colors[ImGuiCol_HeaderActive] : ImVec4(0, 0, 0, 0));
+                const bool clicked = ImGui::Button(identifier, ImVec2(size, size));
+                ImGui::PopStyleColor();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+                    ImGui::SetTooltip("%s", tooltip);
+                return clicked;
+            };
+
+            if (button("##Grid", m_ShowGrid, m_ShowGrid ? "Hide grid" : "Show grid"))
+                m_ShowGrid = !m_ShowGrid;
+            const ImVec2 grid = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()).GetCenter();
+            const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
+            for (int index = -1; index <= 1; ++index)
+            {
+                const float offset = index * 6.0f * unit;
+                drawList->AddLine(ImVec2(grid.x + offset, grid.y - 6 * unit),
+                                  ImVec2(grid.x + offset, grid.y + 6 * unit), color, stroke);
+                drawList->AddLine(ImVec2(grid.x - 6 * unit, grid.y + offset),
+                                  ImVec2(grid.x + 6 * unit, grid.y + offset), color, stroke);
+            }
+
+            ImGui::SameLine(0, 2);
+            constexpr const char* settingsPopup = "##ViewportSettings";
+            if (button("##Settings", ImGui::IsPopupOpen(settingsPopup), "Viewport settings"))
+                ImGui::OpenPopup(settingsPopup);
+            const ImVec2 center = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()).GetCenter();
+            for (int index = 0; index < 32; ++index)
+            {
+                const float angle = (index - 0.5f) * IM_PI / 16.0f;
+                const float radius = (index % 4 < 2 ? 8.0f : 6.0f) * unit;
+                drawList->PathLineTo(ImVec2(center.x + radius * std::cos(angle),
+                                             center.y + radius * std::sin(angle)));
+            }
+            drawList->PathStroke(color, ImDrawFlags_Closed, stroke);
+            drawList->AddCircle(center, 2.5f * unit, color, 0, stroke);
+
+            ImGui::SetNextWindowPos(ImVec2(ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y + 6),
+                                    ImGuiCond_Appearing, ImVec2(1, 0));
+            if (ImGui::BeginPopup(settingsPopup))
+            {
+                ImGui::SeparatorText("Gizmos");
+                ImGui::Checkbox("Physics colliders", &m_ShowPhysicsColliders);
+                ImGui::Checkbox("Selected light", &m_ShowLightGizmos);
+                ImGui::Checkbox("Selected camera", &m_ShowCameraGizmos);
+                ImGui::EndPopup();
+            }
+        }
+        ImGui::EndChild();
     }
 
     void EditorLayer::OnOverlayRender()
@@ -1698,10 +1789,10 @@ namespace Himii
         if (!selectedEntity || !selectedEntity.HasComponent<TransformComponent>())
             return;
 
-        if (selectedEntity.HasComponent<LightComponent>())
+        if (m_ShowLightGizmos && selectedEntity.HasComponent<LightComponent>())
             DrawLightGizmo(selectedEntity);
 
-        if (selectedEntity.HasComponent<CameraComponent>())
+        if (m_ShowCameraGizmos && selectedEntity.HasComponent<CameraComponent>())
             DrawCameraGizmo(selectedEntity);
     }
 
@@ -1981,6 +2072,7 @@ namespace Himii
 
         if (Project::Load(path))
         {
+            m_ActiveProjectFilePath = path;
             auto projectDir = Project::GetProjectDirectory();
             Project::SyncScriptCoreToProjectDirectory(projectDir);
             Project::EnsureGameAssemblyProjectIncludesAllAssetScripts();
@@ -2424,10 +2516,12 @@ namespace Himii
         if (filepath.empty())
             return;
 
+        m_ConsolePanel.OnBuildStarted();
         const ProjectBuildPipelineResult beginResult =
                 ProjectBuildPipeline::BeginSession(std::filesystem::path(filepath));
         if (!beginResult.Succeeded)
         {
+            m_ConsolePanel.RecordBuildStage(beginResult.ErrorMessage);
             HIMII_CORE_ERROR("Build Project failed: {0}", beginResult.ErrorMessage);
             m_BuildPipelineUiState = BuildPipelineUiState::Failed;
             m_BuildResultMessage = beginResult.ErrorMessage;
@@ -2458,6 +2552,7 @@ namespace Himii
 
         ProjectBuildPipelineProgress progress;
         const bool stillRunning = ProjectBuildPipeline::UpdateSession(progress);
+        m_ConsolePanel.RecordBuildStage(progress.StageLabel);
         m_BuildProgressStageLabel = progress.StageLabel;
         m_BuildProgressNormalized = progress.ProgressNormalized;
 
@@ -2471,6 +2566,7 @@ namespace Himii
         {
             m_BuildPipelineUiState = BuildPipelineUiState::Succeeded;
             m_BuildResultMessage = "Build completed successfully.";
+            m_ConsolePanel.RecordBuildStage(m_BuildResultMessage + " " + m_BuildOutputDirectory.u8string());
             m_BuildProgressNormalized = 1.0f;
             m_BuildProgressStageLabel = "Build succeeded";
             HIMII_CORE_INFO("Build Project completed: {0}", m_BuildOutputDirectory.string());
@@ -2482,6 +2578,7 @@ namespace Himii
             m_BuildResultMessage = sessionResult.ErrorMessage.empty()
                                            ? "Build failed."
                                            : sessionResult.ErrorMessage;
+            m_ConsolePanel.RecordBuildStage(m_BuildResultMessage);
             HIMII_CORE_ERROR("Build Project failed: {0}", m_BuildResultMessage);
         }
     }
@@ -2980,7 +3077,7 @@ namespace Himii
             OnSceneStop();
 
         m_CommandHistory.Clear();
-        ConsoleLog::Clear();
+        m_ConsolePanel.OnPlayStarted();
 
         m_RestoreSceneViewportAfterPlay =
                 m_ViewportFocused || !m_GameViewportFocused;
@@ -3108,7 +3205,6 @@ namespace Himii
 
         if (reloadedAnyShader)
         {
-            ClearMaterialThumbnailCache();
             m_ContentBrowserPanel.Refresh();
         }
     }
@@ -3190,6 +3286,7 @@ namespace Himii
         }
 
         m_ScriptsDirty = true;
+        m_ConsolePanel.OnRecompileStarted();
         ScriptEngine::RequestCompileAndReload(m_CSharpProjectPath);
     }
 
@@ -3206,6 +3303,8 @@ namespace Himii
         if (Project::GetActive())
             Project::SyncScriptCoreToProjectDirectory(Project::GetProjectDirectory());
 
+        if (!ScriptCompiler::IsCompiling())
+            m_ConsolePanel.OnRecompileStarted();
         if (!ScriptEngine::RequestCompileAndReload(m_CSharpProjectPath))
         {
             // 已在编译中：排队，结束后再编一轮
@@ -3216,149 +3315,159 @@ namespace Himii
 
     void EditorLayer::UI_Toolbar()
     {
-        ImGuiWindowClass toolbar_window_class;
-        toolbar_window_class.DockNodeFlagsOverrideSet = ImGuiDockNodeFlags_HiddenTabBar;
-        ImGui::SetNextWindowClass(&toolbar_window_class);
-
+        ImGuiWindowClass toolbarWindowClass;
+        toolbarWindowClass.DockNodeFlagsOverrideSet = ImGuiDockNodeFlags_HiddenTabBar;
+        ImGui::SetNextWindowClass(&toolbarWindowClass);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 2));
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, ImVec2(0, 0));
+        const bool visible = ImGui::Begin("##toolbar", nullptr,
+                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::PopStyleVar();
+        if (!visible)
+        {
+            ImGui::End();
+            return;
+        }
+
+        enum class ToolbarIcon { Select, Move, Rotate, Scale, Layers, Play, Simulate, Stop };
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        const float width = ImGui::GetContentRegionAvail().x;
+        const float size = std::max(1.0f, std::min({ImGui::GetContentRegionAvail().y,
+                                                   ImGui::GetFrameHeight() * 1.4f, width / 8.0f}));
+        const float unit = size / 32.0f;
+        const float thickness = 1.8f * unit;
+        const float start = ImGui::GetCursorPosX();
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (ImGui::GetContentRegionAvail().y - size) * 0.5f);
+        ImGui::SetCursorPosX(start + 4.0f * unit);
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f * unit, 0));
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
-        auto &colors = ImGui::GetStyle().Colors;
-        const auto &buttonHovered = colors[ImGuiCol_ButtonHovered];
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(buttonHovered.x, buttonHovered.y, buttonHovered.z, 0.5f));
-        const auto &buttonActive = colors[ImGuiCol_ButtonActive];
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(buttonActive.x, buttonActive.y, buttonActive.z, 0.5f));
 
-        ImGui::Begin("##toolbar", nullptr,
-                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-
-        bool toolbarEnable = (bool)m_ActiveScene;
-
-        ImVec4 tintColor = ImVec4(1, 1, 1, 1);
-
-        float size = ImGui::GetWindowHeight() - 4.0f;
-        
-        
+        auto drawIcon = [&](ToolbarIcon icon, ImU32 color)
         {
-            // Gizmo Controls (Left Aligned)
-            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2, 0));
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 2));
-
-            auto drawVectorIcon = [&](int type, ImVec2 pMin, ImVec2 pMax, ImU32 color) {
-                ImDrawList* drawList = ImGui::GetWindowDrawList();
-                float w = pMax.x - pMin.x;
-                float h = pMax.y - pMin.y;
-                float pad = w * 0.2f;
-                ImVec2 center = { pMin.x + w * 0.5f, pMin.y + h * 0.5f };
-
-                if (type == -1) // Select (Cursor)
-                {
-                    drawList->AddTriangleFilled(
-                        { pMin.x + pad, pMin.y + pad },
-                        { pMin.x + pad, pMax.y - pad },
-                        { pMax.x - pad, pMax.y - pad * 1.5f },
-                        color
-                    );
-                }
-                else if (type == ImGuizmo::OPERATION::TRANSLATE) // Move (Arrows)
-                {
-                    // Vertical arrow
-                    drawList->AddLine({ center.x, pMin.y + pad }, { center.x, pMax.y - pad }, color, 2.0f);
-                    drawList->AddLine({ pMin.x + pad, center.y }, { pMax.x - pad, center.y }, color, 2.0f);
-                    // Arrow heads
-                    drawList->AddTriangleFilled({center.x, pMin.y + pad}, {center.x - 3, pMin.y + pad + 4}, {center.x + 3, pMin.y + pad + 4}, color);
-                    drawList->AddTriangleFilled({pMax.x - pad, center.y}, {pMax.x - pad - 4, center.y - 3}, {pMax.x - pad - 4, center.y + 3}, color);
-                }
-                else if (type == ImGuizmo::OPERATION::ROTATE) // Rotate (Circle)
-                {
-                    drawList->AddCircle(center, w * 0.3f, color, 0, 2.0f);
-                    // Add a small arrow head on the circle?
-                    drawList->AddTriangleFilled({center.x, pMin.y + pad + 1}, {center.x - 3, pMin.y + pad + 5}, {center.x + 3, pMin.y + pad + 5}, color);
-                }
-                else if (type == ImGuizmo::OPERATION::SCALE) // Scale (Box)
-                {
-                    drawList->AddRect({ pMin.x + pad, pMin.y + pad }, { pMax.x - pad, pMax.y - pad }, color, 0.0f, 0, 2.0f);
-                    drawList->AddRectFilled({ center.x - 2, center.y - 2 }, { center.x + 2, center.y + 2 }, color);
-                }
+            const ImVec2 center = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()).GetCenter();
+            auto point = [center, unit](float x, float y)
+            {
+                return ImVec2(center.x + (x - 12.0f) * unit, center.y + (y - 12.0f) * unit);
             };
-            
-            auto drawGizmoButton = [&](int type) {
-                bool active = m_GizmoType == type;
-                if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.2f, 0.2f, 0.2f, 1.0f)); // Active Highlight
-                
-                ImGui::PushID(type);
-                if (ImGui::Button("", ImVec2(size, size)))
-                {
-                    m_GizmoType = type;
-                }
-                // Custom Draw
-                ImVec2 pMin = ImGui::GetItemRectMin();
-                ImVec2 pMax = ImGui::GetItemRectMax();
-                ImU32 iconColor = active ? 0xFFFFFFFF : 0xFFAAAAAA;
-                drawVectorIcon(type, pMin, pMax, iconColor);
-
-                ImGui::PopID();
-                if (active) ImGui::PopStyleColor();
-                ImGui::SameLine();
+            auto drawCorner = [&](ImVec2 start, ImVec2 corner, ImVec2 end)
+            {
+                const ImVec2 points[] = {start, corner, end};
+                drawList->AddPolyline(points, IM_ARRAYSIZE(points), color, ImDrawFlags_None, thickness);
             };
 
-            drawGizmoButton(-1);
-            drawGizmoButton(ImGuizmo::OPERATION::TRANSLATE);
-            drawGizmoButton(ImGuizmo::OPERATION::ROTATE);
-            drawGizmoButton(ImGuizmo::OPERATION::SCALE);
-
+            switch (icon)
             {
-                const bool active = m_ShowSceneUserInterface;
-                if (active)
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.2f, 0.45f, 0.65f, 1.0f));
-                if (ImGui::Button(active ? "Scene UI: On" : "Scene UI: Off", ImVec2(100.0f, size)))
-                    m_ShowSceneUserInterface = !m_ShowSceneUserInterface;
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip(
-                            "Show or hide UI content in the Scene view. When off, UI does not occlude or pick world objects; design frame and selection gizmos remain.");
-                if (active)
-                    ImGui::PopStyleColor();
-                ImGui::SameLine();
+                case ToolbarIcon::Select:
+                {
+                    const ImVec2 cursor[] = {
+                        point(4, 3), point(20, 12), point(13, 13.5f), point(17.5f, 20),
+                        point(14.5f, 22), point(10, 15.5f), point(6, 21)
+                    };
+                    drawList->AddPolyline(cursor, IM_ARRAYSIZE(cursor), color, ImDrawFlags_Closed, thickness);
+                    break;
+                }
+                case ToolbarIcon::Move:
+                    drawList->AddLine(point(2, 12), point(22, 12), color, thickness);
+                    drawList->AddLine(point(12, 2), point(12, 22), color, thickness);
+                    drawCorner(point(8.5f, 5.5f), point(12, 2), point(15.5f, 5.5f));
+                    drawCorner(point(8.5f, 18.5f), point(12, 22), point(15.5f, 18.5f));
+                    drawCorner(point(5.5f, 8.5f), point(2, 12), point(5.5f, 15.5f));
+                    drawCorner(point(18.5f, 8.5f), point(22, 12), point(18.5f, 15.5f));
+                    break;
+                case ToolbarIcon::Rotate:
+                    drawList->PathArcTo(center, 9.0f * unit, IM_PI * 0.12f, IM_PI * 1.88f);
+                    drawList->PathStroke(color, ImDrawFlags_None, thickness);
+                    drawCorner(point(14, 9), point(20.5f, 9), point(20.5f, 2.5f));
+                    break;
+                case ToolbarIcon::Scale:
+                    drawList->AddLine(point(3, 21), point(21, 3), color, thickness);
+                    drawCorner(point(3, 13), point(3, 21), point(11, 21));
+                    drawCorner(point(13, 3), point(21, 3), point(21, 11));
+                    break;
+                case ToolbarIcon::Layers:
+                {
+                    const ImVec2 layer[] = {point(2, 7), point(12, 2), point(22, 7), point(12, 12)};
+                    drawList->AddPolyline(layer, IM_ARRAYSIZE(layer), color, ImDrawFlags_Closed, thickness);
+                    drawCorner(point(2, 12), point(12, 17), point(22, 12));
+                    drawCorner(point(2, 17), point(12, 22), point(22, 17));
+                    break;
+                }
+                case ToolbarIcon::Play:
+                    drawList->AddTriangleFilled(point(6, 3), point(21, 12), point(6, 21), color);
+                    break;
+                case ToolbarIcon::Simulate:
+                {
+                    const ImVec2 cube[] = {point(12, 2), point(21, 7), point(21, 17),
+                                           point(12, 22), point(3, 17), point(3, 7)};
+                    drawList->AddPolyline(cube, IM_ARRAYSIZE(cube), color, ImDrawFlags_Closed, thickness);
+                    drawCorner(point(3, 7), point(12, 12), point(21, 7));
+                    drawList->AddLine(point(12, 12), point(12, 22), color, thickness);
+                    break;
+                }
+                case ToolbarIcon::Stop:
+                    drawList->AddRectFilled(point(4, 4), point(20, 20), color, 2.0f * unit);
+                    break;
             }
+        };
 
-            ImGui::PopStyleVar(2);
-        }
-
+        auto button = [&](const char* identifier, ToolbarIcon icon, bool selected, const char* tooltip)
         {
-            Ref<Texture2D> icon = (m_SceneState == SceneState::Edit||m_SceneState==SceneState::Simulate) ? m_IconPlay : m_IconStop;
-            ImGui::SetCursorPosX((ImGui::GetWindowContentRegionMax().x * 0.5f) - (size * 0.5f));
-            const auto& playIconUv = SpriteSheetUtility::FullTextureImGuiUvCorners;
-            if (ImGui::ImageButton("state", (ImTextureID)icon->GetRendererID(), ImVec2(size, size),
-                                   ImVec2(playIconUv.TopLeft.x, playIconUv.TopLeft.y),
-                                   ImVec2(playIconUv.BottomRight.x, playIconUv.BottomRight.y),
-                                   ImVec4(0.0f, 0.0f, 0.0f, 0.0f), tintColor)
-                && toolbarEnable)
-            {
-                if (m_SceneState == SceneState::Edit || m_SceneState == SceneState::Simulate)
-                    OnScenePlay();
-                else if (m_SceneState == SceneState::Play)
-                    OnSceneStop();
-            }
-        }
+            if (selected)
+                ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyle().Colors[ImGuiCol_HeaderActive]);
+            const bool clicked = ImGui::Button(identifier, ImVec2(size, size));
+            if (selected)
+                ImGui::PopStyleColor();
+
+            const bool highlighted = selected || ImGui::IsItemHovered() || ImGui::IsItemActive();
+            const ImU32 color = icon == ToolbarIcon::Stop
+                    ? ImGui::GetColorU32(ImVec4(1.0f, 0.48f, 0.43f, 1.0f))
+                    : ImGui::GetColorU32(ImGuiCol_Text, highlighted ? 1.0f : 0.78f);
+            drawIcon(icon, color);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("%s", tooltip);
+            return clicked;
+        };
+
+        if (button("##Select", ToolbarIcon::Select, m_GizmoType == -1, "Select (Q)"))
+            m_GizmoType = -1;
         ImGui::SameLine();
-        {
-            Ref<Texture2D> icon = (m_SceneState == SceneState::Edit||m_SceneState==SceneState::Play) ? m_IconSimulate : m_IconStop;
+        if (button("##Move", ToolbarIcon::Move, m_GizmoType == ImGuizmo::TRANSLATE, "Move (W)"))
+            m_GizmoType = ImGuizmo::TRANSLATE;
+        ImGui::SameLine();
+        if (button("##Rotate", ToolbarIcon::Rotate, m_GizmoType == ImGuizmo::ROTATE, "Rotate (E)"))
+            m_GizmoType = ImGuizmo::ROTATE;
+        ImGui::SameLine();
+        if (button("##Scale", ToolbarIcon::Scale, m_GizmoType == ImGuizmo::SCALE, "Scale (R)"))
+            m_GizmoType = ImGuizmo::SCALE;
 
-            const auto& simulateIconUv = SpriteSheetUtility::FullTextureImGuiUvCorners;
-            if (ImGui::ImageButton("state1", (ImTextureID)icon->GetRendererID(), ImVec2(size, size),
-                                   ImVec2(simulateIconUv.TopLeft.x, simulateIconUv.TopLeft.y),
-                                   ImVec2(simulateIconUv.BottomRight.x, simulateIconUv.BottomRight.y),
-                                   ImVec4(0.0f, 0.0f, 0.0f, 0.0f), tintColor)
-                && toolbarEnable)
-            {
-                if (m_SceneState == SceneState::Edit || m_SceneState == SceneState::Play)
-                    OnSceneSimulate();
-                else if (m_SceneState == SceneState::Simulate)
-                    OnSceneStop();
-            }
-        }
-        ImGui::PopStyleVar(2);
-        ImGui::PopStyleColor(3);
+        const ImVec2 separator = ImGui::GetItemRectMax();
+        drawList->AddLine(ImVec2(separator.x + 6 * unit, separator.y - 24 * unit),
+                          ImVec2(separator.x + 6 * unit, separator.y - 8 * unit),
+                          ImGui::GetColorU32(ImGuiCol_Text, 0.3f));
+        ImGui::SameLine(0, 12 * unit);
+        if (button("##SceneUI", ToolbarIcon::Layers, m_ShowSceneUserInterface,
+                   m_ShowSceneUserInterface ? "Hide UI in the Scene view" : "Show UI in the Scene view"))
+            m_ShowSceneUserInterface = !m_ShowSceneUserInterface;
+
+        // 窄窗口中优先保证运行按钮与左侧工具互不遮挡。
+        ImGui::SameLine(0, 6 * unit);
+        ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), start + width * 0.5f - size - unit));
+        const bool playing = m_SceneState == SceneState::Play;
+        const bool simulating = m_SceneState == SceneState::Simulate;
+        ImGui::BeginDisabled(!m_ActiveScene);
+        const bool playClicked = button("##Play", playing ? ToolbarIcon::Stop : ToolbarIcon::Play,
+                                        false, playing ? "Stop play mode" : "Play");
+        ImGui::SameLine();
+        const bool simulateClicked = button("##Simulate", simulating ? ToolbarIcon::Stop : ToolbarIcon::Simulate,
+                                            false, simulating ? "Stop simulation" : "Simulate physics");
+        ImGui::EndDisabled();
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar();
+        if ((playClicked && playing) || (simulateClicked && simulating))
+            OnSceneStop();
+        else if (playClicked)
+            OnScenePlay();
+        else if (simulateClicked)
+            OnSceneSimulate();
         ImGui::End();
     }
 

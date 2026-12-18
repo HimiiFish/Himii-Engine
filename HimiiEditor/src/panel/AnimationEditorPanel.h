@@ -71,6 +71,7 @@ namespace Himii
     private:
         Ref<SpriteAnimation> m_CurrentAnimation;
         std::filesystem::path m_CurrentFilePath;
+        AssetHandle m_RegisteredAnimationHandle = 0;
         std::string m_CurrentAnimationName = SpriteAnimationDefaultClipName;
         char m_NewAnimationNameBuffer[128] = "new_animation";
 

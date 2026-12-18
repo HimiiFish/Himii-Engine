@@ -8,12 +8,12 @@ namespace Himii
 {
     class AssetManager;
 
-    /// Content 材质球缩略图：GPU 离屏渲染；未就绪时返回空，由调用方显示占位图标。
-    Ref<Texture2D> GetOrCreateMaterialThumbnail(AssetManager *assetManager, AssetHandle materialHandle);
+    /// 材质、模型、场景和预制体共用离屏渲染队列，尚未生成时返回空。
+    Ref<Texture2D> GetOrCreateAssetThumbnail(AssetManager *assetManager, AssetHandle assetHandle);
 
     /// 每帧处理排队中的缩略图生成（默认每帧最多 2 张）。
-    void ProcessPendingMaterialThumbnails(AssetManager *assetManager, uint32_t maxGenerationsPerFrame = 2);
+    void ProcessPendingAssetThumbnails(AssetManager *assetManager, uint32_t maxGenerationsPerFrame = 2);
 
-    void InvalidateMaterialThumbnail(AssetHandle materialHandle);
-    void ClearMaterialThumbnailCache();
+    void InvalidateMaterialThumbnail(AssetHandle assetHandle);
+    void ClearAssetThumbnailCache();
 }

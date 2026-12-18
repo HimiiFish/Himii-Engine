@@ -29,6 +29,11 @@
 #include "EngineCore/Core/Log.h"
 
 #include <fstream>
+#include <cmath>
+#include <type_traits>
+#include "Module/Animation/SpriteAnimation.h"
+#include "Module/Audio/SoundAsset.h"
+#include "Module/Particle/ParticleEmitterAsset.h"
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -163,6 +168,8 @@ namespace Himii
             }
         }
 
+        while (bestFitIndex > 0 && (static_cast<unsigned char>(text[bestFitIndex]) & 0xc0) == 0x80)
+            --bestFitIndex;
         std::string truncatedText(text, bestFitIndex);
         truncatedText += ellipsis;
         return truncatedText;
@@ -186,30 +193,240 @@ namespace Himii
         return relativeString.rfind("..", 0) != 0;
     }
 
-    void ContentBrowserPanel::DrawContentDetailBar(float barWidth)
+    namespace
     {
-        const ImGuiStyle& style = ImGui::GetStyle();
-        const float detailBarHeight = ImGui::GetTextLineHeight() + style.WindowPadding.y * 2.0f;
-        const ImVec2 detailBarMin = ImGui::GetCursorScreenPos();
-        const ImVec2 detailBarMax(detailBarMin.x + barWidth, detailBarMin.y + detailBarHeight);
-
-        ImDrawList* drawList = ImGui::GetWindowDrawList();
-        drawList->AddRectFilled(
-                detailBarMin, detailBarMax,
-                ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, 0.38f)));
-        drawList->AddLine(
-                ImVec2(detailBarMin.x, detailBarMin.y),
-                ImVec2(detailBarMax.x, detailBarMin.y),
-                ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, 0.08f)));
-
-        ImGui::Dummy(ImVec2(barWidth, detailBarHeight));
-
-        if (!m_SelectedItemDisplayName.empty())
+        struct AssetCategory
         {
-            ImGui::SetCursorScreenPos(
-                    ImVec2(detailBarMin.x + style.WindowPadding.x,
-                           detailBarMin.y + style.WindowPadding.y));
-            ImGui::TextUnformatted(m_SelectedItemDisplayName.c_str());
+            const char* Label;
+            AssetType Type;
+            ImU32 Color;
+        };
+
+        constexpr AssetCategory Categories[] = {
+            {"All types", AssetType::None, IM_COL32(145, 150, 158, 255)},
+            {"Texture", AssetType::Texture2D, IM_COL32(97, 159, 211, 255)},
+            {"Material", AssetType::Material, IM_COL32(110, 184, 134, 255)},
+            {"Prefab", AssetType::Prefab, IM_COL32(175, 142, 211, 255)},
+            {"Animation", AssetType::SpriteAnimation, IM_COL32(226, 151, 93, 255)},
+            {"Audio", AssetType::SoundAsset, IM_COL32(219, 192, 102, 255)},
+            {"Particle", AssetType::ParticleEmitter, IM_COL32(213, 110, 110, 255)},
+            {"Mesh", AssetType::Mesh, IM_COL32(108, 182, 182, 255)},
+            {"Scene", AssetType::Scene, IM_COL32(118, 145, 209, 255)},
+            {"Shader", AssetType::Shader, IM_COL32(144, 174, 122, 255)},
+            {"Tilemap", AssetType::TileMap, IM_COL32(133, 170, 147, 255)},
+            {"Tile Set", AssetType::TileSet, IM_COL32(147, 187, 160, 255)},
+            {"Font", AssetType::Font, IM_COL32(193, 154, 176, 255)},
+            {"Environment", AssetType::EnvironmentMap, IM_COL32(143, 193, 219, 255)},
+            {"Script", AssetType::None, IM_COL32(139, 163, 220, 255)}
+        };
+
+        std::string Lowercase(std::string text)
+        {
+            std::transform(text.begin(), text.end(), text.begin(),
+                           [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
+            return text;
+        }
+
+        int CategoryIndex(const std::filesystem::path& path, AssetType type)
+        {
+            if (type == AssetType::None)
+                return Lowercase(path.extension().string()) == ".cs" ? IM_ARRAYSIZE(Categories) - 1 : 0;
+            for (int index = 1; index < IM_ARRAYSIZE(Categories); ++index)
+                if (Categories[index].Type == type)
+                    return index;
+            return 0;
+        }
+    }
+
+    void ContentBrowserPanel::Navigate(const std::filesystem::path& directory)
+    {
+        std::error_code error;
+        if (!std::filesystem::is_directory(directory, error) || !IsPathInsideAssetsDirectory(directory))
+            return;
+        m_CurrentDirectory = directory;
+        m_ScrollToTop = true;
+        m_FocusRename = false;
+        m_Search.fill(0);
+        m_TypeFilter = 0;
+        m_RenamePath.clear();
+        m_Selection.clear();
+        m_SelectionAnchor.clear();
+        m_ScrollToSelectedItem = false;
+        m_RefreshEntries = true;
+    }
+
+    void ContentBrowserPanel::DrawNavigation()
+    {
+        if (ImGui::Button("+ Create"))
+            ImGui::OpenPopup("CreateAsset");
+        if (ImGui::BeginPopup("CreateAsset"))
+        {
+            DrawCreateMenu(m_CurrentDirectory, false);
+            ImGui::EndPopup();
+        }
+        ImGui::SameLine();
+        ImGui::BeginDisabled(m_CurrentDirectory == m_BaseDirectory);
+        if (ImGui::ArrowButton("##Parent", ImGuiDir_Up))
+            Navigate(m_CurrentDirectory.parent_path());
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        const bool favorite = m_Favorites.count(m_CurrentDirectory) != 0;
+        if (ImGui::Button(favorite ? "Unpin" : "Pin"))
+        {
+            if (favorite)
+                m_Favorites.erase(m_CurrentDirectory);
+            else
+                m_Favorites.insert(m_CurrentDirectory);
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+            ImGui::SetTooltip("Toggle current folder in Favorites");
+        if (ImGui::GetContentRegionAvail().x > 340)
+            ImGui::SameLine();
+        const float filterWidth = ImGui::GetFontSize() * 8;
+        ImGui::SetNextItemWidth(std::max(70.0f, ImGui::GetContentRegionAvail().x - filterWidth - ImGui::GetStyle().ItemSpacing.x));
+        bool changed = ImGui::InputTextWithHint("##ProjectSearch", "Search all assets...", m_Search.data(),
+                                                m_Search.size(), ImGuiInputTextFlags_EscapeClearsAll);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(filterWidth);
+        if (ImGui::BeginCombo("##AssetType", Categories[m_TypeFilter].Label))
+        {
+            for (int index = 0; index < IM_ARRAYSIZE(Categories); ++index)
+                if (ImGui::Selectable(Categories[index].Label, m_TypeFilter == index))
+                {
+                    m_TypeFilter = index;
+                    changed = true;
+                }
+            ImGui::EndCombo();
+        }
+        if (changed)
+        {
+            m_ScrollToTop = true;
+            m_FocusRename = false;
+            m_ScrollToSelectedItem = false;
+            m_Selection.clear();
+            m_RenamePath.clear();
+            m_SelectionAnchor.clear();
+            m_RefreshEntries = true;
+        }
+    }
+
+    void ContentBrowserPanel::RebuildEntries()
+    {
+        m_Entries.clear();
+        const std::string query = Lowercase(m_Search.data());
+        const bool recursive = !query.empty() || m_TypeFilter != 0;
+        std::error_code error;
+        auto collect = [&](auto iterator)
+        {
+            using Iterator = decltype(iterator);
+            for (; iterator != Iterator{} && !error; iterator.increment(error))
+            {
+                const auto& path = iterator->path();
+                const auto relative = path.lexically_relative(m_BaseDirectory);
+                if (ShouldHideFromContentBrowser(relative) || iterator->is_symlink(error))
+                {
+                    if constexpr (std::is_same_v<Iterator, std::filesystem::recursive_directory_iterator>)
+                        iterator.disable_recursion_pending();
+                    continue;
+                }
+                if (!query.empty() && Lowercase(path.filename().u8string()).find(query) == std::string::npos)
+                    continue;
+                const bool directory = iterator->is_directory(error);
+                const AssetType type = directory ? AssetType::None :
+                        AssetManager::GetAssetTypeFromExtension(path.extension().string());
+                if (m_TypeFilter && (directory || CategoryIndex(path, type) != m_TypeFilter))
+                    continue;
+                m_Entries.push_back({path, type, directory});
+            }
+        };
+        const auto options = std::filesystem::directory_options::skip_permission_denied;
+        if (recursive)
+            collect(std::filesystem::recursive_directory_iterator(m_BaseDirectory, options, error));
+        else
+            collect(std::filesystem::directory_iterator(m_CurrentDirectory, options, error));
+        if (error)
+            m_OperationError = error.message();
+        std::sort(m_Entries.begin(), m_Entries.end(), [](const BrowserEntry& left, const BrowserEntry& right)
+        {
+            return left.Directory != right.Directory ? left.Directory : left.Path < right.Path;
+        });
+        for (auto iterator = m_Selection.begin(); iterator != m_Selection.end();)
+        {
+            if (!std::filesystem::exists(*iterator, error))
+                iterator = m_Selection.erase(iterator);
+            else
+                ++iterator;
+        }
+        if (!m_RenamePath.empty() && !m_Selection.count(m_RenamePath))
+        {
+            m_RenamePath.clear();
+            m_FocusRename = false;
+        }
+        m_RefreshEntries = false;
+        m_NextRefresh = ImGui::GetTime() + (recursive ? 3.0 : 1.0);
+    }
+
+    void ContentBrowserPanel::Remember(const std::filesystem::path& path)
+    {
+        m_Recent.erase(std::remove(m_Recent.begin(), m_Recent.end(), path), m_Recent.end());
+        m_Recent.insert(m_Recent.begin(), path);
+        if (m_Recent.size() > 12)
+            m_Recent.pop_back();
+    }
+
+    void ContentBrowserPanel::DrawShortcuts()
+    {
+        auto drawSection = [&](const char* name, const auto& paths)
+        {
+            if (paths.empty() || !ImGui::CollapsingHeader(name, ImGuiTreeNodeFlags_DefaultOpen))
+                return;
+            std::filesystem::path chosen;
+            for (const auto& path : paths)
+            {
+                std::error_code error;
+                if (!std::filesystem::exists(path, error))
+                    continue;
+                ImGui::PushID(path.u8string().c_str());
+                if (ImGui::Selectable(path.filename().u8string().c_str(), m_CurrentDirectory == path))
+                    chosen = path;
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", path.lexically_relative(m_BaseDirectory).u8string().c_str());
+                ImGui::PopID();
+            }
+            if (!chosen.empty())
+            {
+                if (std::filesystem::is_directory(chosen))
+                    Navigate(chosen);
+                else
+                {
+                    Navigate(chosen.parent_path());
+                    m_Selection = {chosen};
+                    m_ScrollToSelectedItem = true;
+                    OpenItem(chosen);
+                }
+            }
+        };
+        ImGui::PushID("Favorites");
+        drawSection("Favorites", m_Favorites);
+        ImGui::PopID();
+        ImGui::PushID("Recent");
+        drawSection("Recent", m_Recent);
+        ImGui::PopID();
+    }
+
+    void ContentBrowserPanel::DrawContentDetailBar()
+    {
+        ImGui::TextDisabled("%zu items  /  %zu selected", m_Entries.size(), m_Selection.size());
+        const float remaining = ImGui::GetContentRegionAvail().x;
+        if (remaining > 350)
+            ImGui::SameLine(std::max(ImGui::GetCursorPosX(), remaining - 210.0f));
+        if (ImGui::SmallButton(m_ListView ? "Grid" : "List"))
+            m_ListView = !m_ListView;
+        if (!m_ListView)
+        {
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(std::min(150.0f, ImGui::GetContentRegionAvail().x));
+            ImGui::SliderFloat("##ThumbnailSize", &m_ThumbnailSize, 40, 160, "%.0f px");
         }
     }
 
@@ -221,409 +438,673 @@ namespace Himii
         m_SceneIcon = Texture2D::Create("resources/icons/Scene.png");
     }
 
-    void ContentBrowserPanel::OnImGuiRender()
+    void ContentBrowserPanel::BeginRename(const std::filesystem::path& path)
     {
-        ImGui::Begin("Content Browser");
+        m_RenamePath = path;
+        const auto name = std::filesystem::is_directory(path) ? path.filename() : path.stem();
+        std::snprintf(m_RenameText.data(), m_RenameText.size(), "%s", name.u8string().c_str());
+        m_FocusRename = true;
+        m_ScrollToSelectedItem = true;
+    }
 
-        if (!Project::GetActive())
+    void ContentBrowserPanel::FinishRename()
+    {
+        const auto source = m_RenamePath;
+        const std::string name = m_RenameText.data();
+        const bool valid = ValidateCreationName(name, m_OperationError);
+        m_RenamePath.clear();
+        if (!valid)
+            return;
+        auto destination = source.parent_path() / std::filesystem::u8path(name);
+        if (!std::filesystem::is_directory(source))
+            destination += source.extension();
+        if (source == destination)
+            return;
+        auto manager = ResourceSystem::GetAssetManager();
+        if (!manager || !manager->RenameAsset(source.lexically_relative(m_BaseDirectory),
+                                             destination.lexically_relative(m_BaseDirectory), m_OperationError))
+            return;
+
+        auto remap = [&](std::filesystem::path& path)
         {
-            ImGui::Text("Please open a project.");
-            ImGui::End();
+            const auto suffix = path.lexically_relative(source);
+            if (suffix == ".")
+                path = destination;
+            else if (!suffix.empty() && *suffix.begin() != "..")
+                path = destination / suffix;
+        };
+        remap(m_CurrentDirectory);
+        for (auto& path : m_Recent) remap(path);
+        std::set<std::filesystem::path> favorites;
+        for (auto path : m_Favorites)
+        {
+            remap(path);
+            favorites.insert(path);
+        }
+        m_Favorites.swap(favorites);
+        m_Selection = {destination};
+        m_SelectionAnchor = destination;
+        m_ImageThumbnailCache.clear();
+        m_RefreshEntries = true;
+        m_ScrollToSelectedItem = true;
+        if (m_OnAssetRenamed)
+            m_OnAssetRenamed(source, destination);
+        if ((destination.extension() == ".cs" || std::filesystem::is_directory(destination)) && m_OnScriptChanged)
+            m_OnScriptChanged();
+    }
+
+    void ContentBrowserPanel::DuplicateSelection(bool includeScripts)
+    {
+        auto manager = ResourceSystem::GetAssetManager();
+        if (!manager)
+            return;
+        std::set<std::filesystem::path> copies;
+        for (const auto& source : m_Selection)
+        {
+            std::error_code error;
+            if (!std::filesystem::is_regular_file(source, error))
+            {
+                m_OperationError = "Duplicate supports individual files. Select files only.";
+                return;
+            }
+            if (!includeScripts && Lowercase(source.extension().string()) == ".cs")
+            {
+                m_ConfirmScriptCopy = true;
+                return;
+            }
+        }
+        for (const auto& source : m_Selection)
+        {
+            const auto target = ResolveUniqueDestination(source.parent_path(), source.filename());
+            if (!manager->DuplicateAsset(source.lexically_relative(m_BaseDirectory),
+                                         target.lexically_relative(m_BaseDirectory), m_OperationError))
+                break;
+            copies.insert(target);
+            if (target.extension() == ".cs" && m_OnScriptChanged)
+                m_OnScriptChanged();
+        }
+        if (!copies.empty())
+        {
+            m_Selection.swap(copies);
+            m_SelectionAnchor = *m_Selection.begin();
+            m_ScrollToSelectedItem = true;
+            m_RefreshEntries = true;
+        }
+    }
+
+    void ContentBrowserPanel::OpenItem(const std::filesystem::path& path)
+    {
+        if (std::filesystem::is_directory(path))
+        {
+            m_PendingDirectory = path;
+            return;
+        }
+        Remember(path);
+        const auto relative = path.lexically_relative(m_BaseDirectory);
+        const auto extension = Lowercase(path.extension().string());
+        if (extension == ".anim")
+            m_AnimationEditorRequest = path;
+        else if (extension == ".himii")
+            RequestOpenScene(relative);
+        else if (extension == ".hshader")
+            OpenShaderAssetInIde(path);
+        else if (auto manager = ResourceSystem::GetAssetManager())
+        {
+            if (IsImageFileExtension(path))
+                m_TextureInspectorRequest = manager->ImportAsset(relative);
+            else if (extension == ".hmaterial")
+                m_MaterialEditorRequest = manager->ImportAsset(relative);
+        }
+    }
+
+    void ContentBrowserPanel::DrawPreview(const std::filesystem::path& relativePath, AssetType type, bool directory,
+                                          float left, float top, float size, bool hovered)
+    {
+        const ImVec2 origin(left, top);
+        if (directory)
+        {
+            DrawAspectFitThumbnail(m_DirectoryIcon, origin, size);
             return;
         }
 
-        if (auto assetManager = ResourceSystem::GetAssetManager())
-            ProcessPendingMaterialThumbnails(assetManager.get(), 2);
-
-        const std::filesystem::path& assetsPath = Project::GetAssetDirectory();
-
-        // Ensure m_CurrentDirectory is valid
-        if (m_CurrentDirectory.empty() || !std::filesystem::exists(m_CurrentDirectory))
-            m_CurrentDirectory = assetsPath;
-
-        // Split View Table
-        if (ImGui::BeginTable("ContentBrowserTable", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingFixedFit))
+        auto manager = ResourceSystem::GetAssetManager();
+        Ref<Texture2D> preview;
+        glm::ivec4 rectangle(0);
+        auto drawSprite = [&](AssetHandle sprite)
         {
-            // --- Left Panel: Tree View ---
-            ImGui::TableSetupColumn("Tree", ImGuiTableColumnFlags_WidthFixed, 200.0f);
-            ImGui::TableSetupColumn("Content", ImGuiTableColumnFlags_WidthStretch);
-            
-            ImGui::TableNextColumn();
-            
-            // Gradient Background for Tree (Shadow style)
-            ImVec2 p0 = ImGui::GetCursorScreenPos();
-            float colWidth = ImGui::GetContentRegionAvail().x;
-            // Shadow from separation line (right side) to left 10px
-            ImVec2 gradientStart = ImVec2(p0.x + colWidth - 10.0f, p0.y);
-            ImVec2 gradientEnd = ImVec2(p0.x + colWidth, p0.y + ImGui::GetContentRegionAvail().y + 5000.0f); // extend down
-            
-             ImGui::GetWindowDrawList()->AddRectFilledMultiColor(
-                gradientStart, gradientEnd, 
-                ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, 0.0f)), // Top Left (Transparent)
-                ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, 0.2f)), // Top Right (Shadow)
-                ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, 0.2f)), // Bot Right (Shadow)
-                ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, 0.0f))  // Bot Left (Transparent)
-            );
-
-            if (ImGui::BeginChild("##ContentBrowserTree", ImVec2(0.0f, 0.0f), false))
+            if (const auto* definition = manager->GetSpriteDefinition(sprite))
             {
-                DrawTree(assetsPath, assetsPath);
+                rectangle = definition->PixelRect;
+                preview = manager->ResolveSprite(sprite).Texture;
             }
-            ImGui::EndChild();
-
-            // --- Right Panel: Grid View ---
-            ImGui::TableNextColumn();
-            
-            // Navigation Bar (Breadcrumbs)
-            std::vector<std::filesystem::path> breadcrumbs;
-            std::filesystem::path currentNavPath = m_CurrentDirectory;
-            while (currentNavPath != assetsPath.parent_path() && !currentNavPath.empty()) {
-                breadcrumbs.push_back(currentNavPath);
-                currentNavPath = currentNavPath.parent_path();
-            }
-            // Add assetsPath if loop stopped before it (it should stop at parent of assetsPath)
-            // But if m_CurrentDirectory is assetsPath, loop adds it.
-            // Wait, loop condition `currentNavPath != assetsPath.parent_path()` means it includes assetsPath.
-            
-            std::reverse(breadcrumbs.begin(), breadcrumbs.end());
-
-            for (size_t i = 0; i < breadcrumbs.size(); ++i)
+        };
+        if (manager && type == AssetType::Texture2D)
+        {
+            preview = GetOrLoadImageThumbnail(relativePath);
+            if (hovered && preview)
             {
-                if (i > 0)
+                const auto& sprites = manager->GetSpritesForTexture(preview->Handle);
+                if (!sprites.empty())
                 {
-                    ImGui::Text(">");
-                    ImGui::SameLine();
+                    const float position = std::clamp((ImGui::GetMousePos().x - left) / size, 0.0f, 1.0f);
+                    const size_t index = std::min(sprites.size() - 1, static_cast<size_t>(position * sprites.size()));
+                    rectangle = sprites[index].PixelRect;
                 }
-
-                std::string name = breadcrumbs[i].filename().string();
-                if (breadcrumbs[i] == assetsPath) name = "Assets"; // Rename root
-                
-                if (ImGui::Button(name.c_str()))
-                {
-                    m_CurrentDirectory = breadcrumbs[i];
-                }
-                if (ImGui::BeginDragDropTarget())
-                {
-                    TryAcceptPrefabDrop(breadcrumbs[i]);
-                    ImGui::EndDragDropTarget();
-                }
-                ImGui::SameLine();
             }
-            ImGui::NewLine();
-            ImGui::Separator();
-
-            if (ImGui::BeginDragDropTarget())
+        }
+        else if (manager && (type == AssetType::Scene || type == AssetType::Prefab || type == AssetType::Mesh
+                             || type == AssetType::Material || type == AssetType::SoundAsset
+                             || type == AssetType::ParticleEmitter || type == AssetType::SpriteAnimation))
+        {
+            auto handle = manager->FindAssetHandleByFilePath(relativePath);
+            if (handle == 0)
+                handle = manager->ImportAsset(relativePath);
+            if (type == AssetType::SpriteAnimation)
             {
-                if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("CONTENT_BROWSER_ITEM"))
+                auto animation = std::dynamic_pointer_cast<SpriteAnimation>(manager->GetAsset(handle));
+                const auto* clip = animation ? animation->GetPrimaryClip() : nullptr;
+                const AssetHandle atlas = animation ? animation->GetAtlasTextureHandle() : AssetHandle(0);
+                const size_t count = clip ? clip->GetFrameCount(atlas) : 0;
+                if (count)
                 {
-                    (void)payload;
-                }
-                ImGui::EndDragDropTarget();
-            }
-
-            std::vector<std::filesystem::path> droppedPaths;
-            if (ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows))
-            {
-                droppedPaths = EditorExternalFileDrop::ConsumePendingPaths();
-                if (!droppedPaths.empty())
-                    ImportFilesFromPaths(droppedPaths);
-            }
-
-            if (NormalizePath(m_LastBrowsedDirectory) != NormalizePath(m_CurrentDirectory))
-            {
-                m_SelectedItemDisplayName.clear();
-                m_ScrollToSelectedItem = false;
-                m_LastBrowsedDirectory = m_CurrentDirectory;
-            }
-
-            static float thumbnailSize = 64.0f;
-            static float padding = 16.0f;
-            const float cellWidth = thumbnailSize + padding;
-            const float detailBarHeight =
-                    ImGui::GetTextLineHeight() + ImGui::GetStyle().WindowPadding.y * 2.0f;
-            const float contentColumnWidth = ImGui::GetContentRegionAvail().x;
-
-            if (ImGui::BeginChild("##ContentBrowserGrid", ImVec2(0.0f, -detailBarHeight), false))
-            {
-                // 先铺整块目录，再让文件夹图标覆盖它。后提交的目标在鼠标命中时优先。
-                if (m_PrefabDropEnabled)
-                {
-                    ImGuiWindow* contentWindow = ImGui::GetCurrentWindow();
-                    if (ImGui::BeginDragDropTargetCustom(contentWindow->InnerRect, contentWindow->ID))
+                    const int frame = hovered ? static_cast<int>(std::fmod(ImGui::GetTime() *
+                            std::max(0.0f, clip->FrameRate), static_cast<double>(count))) : 0;
+                    if (clip->UsesAtlasFrames(atlas))
                     {
-                        TryAcceptPrefabDrop(m_CurrentDirectory);
-                        ImGui::EndDragDropTarget();
+                        preview = std::dynamic_pointer_cast<Texture2D>(manager->GetAsset(atlas));
+                        rectangle = SpriteSheetUtility::AtlasGridCoordsToPixelRect(
+                                clip->GetAtlasFrameCoordinates(frame), animation->GetAtlasGridCellSize());
+                    }
+                    else
+                    {
+                        const auto frameHandle = clip->GetFrame(frame, atlas);
+                        if (manager->IsSpriteHandle(frameHandle))
+                            drawSprite(frameHandle);
+                        else
+                            preview = std::dynamic_pointer_cast<Texture2D>(manager->GetAsset(frameHandle));
                     }
                 }
-
-                const float panelWidth = ImGui::GetContentRegionAvail().x;
-                int columnCount = static_cast<int>((panelWidth + padding) / (cellWidth + padding));
-                if (columnCount < 1)
-                    columnCount = 1;
-
-                int column = 0;
-                for (auto& directoryEntry : std::filesystem::directory_iterator(m_CurrentDirectory))
+            }
+            else if (type == AssetType::SoundAsset)
+            {
+                auto sound = std::dynamic_pointer_cast<SoundAsset>(manager->GetAsset(handle));
+                if (sound && sound->IsValid())
                 {
-                    const auto& path = directoryEntry.path();
-                    if (!directoryEntry.is_directory() && ShouldHideFromContentBrowser(path))
-                        continue;
-
-                    auto relativePath = std::filesystem::relative(path, assetsPath);
-                    std::string fileNameString = relativePath.filename().string();
-
-                    Ref<Texture2D> icon = m_FileIcon;
-                    if (directoryEntry.is_directory())
-                        icon = m_DirectoryIcon;
-                    else if (path.extension() == ".cs")
-                        icon = m_ScriptIcon;
-                    else if (path.extension() == ".himii")
-                        icon = m_SceneIcon;
-                    else if (path.extension() == ".hprefab")
-                        icon = m_SceneIcon;
-
-                    Ref<Texture2D> imageThumbnail;
-                    if (!directoryEntry.is_directory() && IsImageFileExtension(path))
-                        imageThumbnail = GetOrLoadImageThumbnail(relativePath);
-                    else if (path.extension() == ".hmaterial")
+                    auto [iterator, inserted] = m_Waveforms.try_emplace(handle);
+                    auto& peaks = iterator->second;
+                    if (inserted)
                     {
-                        if (auto assetManager = ResourceSystem::GetAssetManager())
+                        const auto& samples = sound->GetPulseCodeModulationSamples();
+                        for (size_t index = 0; index < peaks.size(); ++index)
                         {
-                            AssetHandle materialHandle =
-                                    assetManager->FindAssetHandleByFilePath(relativePath);
-                            if (materialHandle == 0)
-                                materialHandle = assetManager->ImportAsset(relativePath);
-                            if (materialHandle != 0)
-                                imageThumbnail =
-                                        GetOrCreateMaterialThumbnail(assetManager.get(), materialHandle);
+                            const size_t end = samples.size() * (index + 1) / peaks.size();
+                            for (size_t sample = samples.size() * index / peaks.size(); sample < end; ++sample)
+                                peaks[index] = std::max(peaks[index], std::abs(samples[sample]));
                         }
                     }
-                    else if (path.extension() == ".hmesh")
+                    const float step = size / static_cast<float>(peaks.size());
+                    for (size_t index = 0; index < peaks.size(); ++index)
                     {
-                        if (auto assetManager = ResourceSystem::GetAssetManager())
+                        const float x = left + (index + 0.5f) * step;
+                        const float half = std::max(0.6f, std::min(1.0f, peaks[index]) * size * 0.46f);
+                        ImGui::GetWindowDrawList()->AddLine(ImVec2(x, top + size * 0.5f - half),
+                                ImVec2(x, top + size * 0.5f + half), IM_COL32(232, 201, 116, 255), std::max(1.0f, step * 0.8f));
+                    }
+                    return;
+                }
+            }
+            else if (type == AssetType::ParticleEmitter)
+            {
+                const auto emitter = std::dynamic_pointer_cast<ParticleEmitterAsset>(manager->GetAsset(handle));
+                if (emitter)
+                {
+                    const auto& properties = emitter->TemplateProps;
+                    auto [iterator, inserted] = m_ParticlePreviews.try_emplace(handle, 128);
+                    auto& particles = iterator->second;
+                    float& remainder = m_EmissionRemainders[handle];
+                    auto advance = [&](float seconds)
+                    {
+                        particles.OnUpdate(seconds);
+                        remainder += std::clamp(emitter->EmissionRate, 0.0f, 512.0f) * seconds;
+                        while (remainder >= 1.0f)
                         {
-                            AssetHandle meshHandle = assetManager->FindAssetHandleByFilePath(relativePath);
-                            if (meshHandle == 0)
-                                meshHandle = assetManager->ImportAsset(relativePath);
-                            if (meshHandle != 0)
+                            particles.Emit(properties);
+                            remainder -= 1.0f;
+                        }
+                    };
+                    if (inserted)
+                    {
+                        for (int step = 0; step < 20; ++step)
+                            advance(0.04f);
+                        particles.Emit(properties);
+                    }
+                    if (hovered)
+                        advance(std::min(ImGui::GetIO().DeltaTime, 0.1f));
+
+                    const float extent = std::max(0.1f, std::max(properties.sizeBegin, properties.sizeEnd) +
+                            (glm::length(properties.velocity) + glm::length(properties.velocityVariation)) * properties.lifetime);
+                    const float scale = size * 0.45f / extent;
+                    auto* drawing = ImGui::GetWindowDrawList();
+                    drawing->PushClipRect(origin, ImVec2(left + size, top + size), true);
+                    particles.ForEachAlive([&](const ParticleSystem::ParticleView& particle)
+                    {
+                        const float progress = 1 - particle.remainingLife / std::max(0.001f, particle.lifetime);
+                        const auto tint = glm::mix(particle.colorBegin, particle.colorEnd, progress);
+                        const auto color = ImGui::GetColorU32(ImVec4(tint.r, tint.g, tint.b, tint.a));
+                        const float half = std::max(0.6f, glm::mix(particle.sizeBegin, particle.sizeEnd, progress) * scale * 0.5f);
+                        const auto offset = (particle.position - properties.position) * scale;
+                        const ImVec2 center(left + size * 0.5f + offset.x, top + size * 0.5f - offset.y);
+                        if (particle.shape == ParticleShape::Circle)
+                            drawing->AddCircleFilled(center, half, color);
+                        else
+                        {
+                            const ImVec2 first(center.x - half, center.y - half), last(center.x + half, center.y + half);
+                            if (particle.textureHandle)
                             {
-                                assetManager->GetAsset(meshHandle);
-                                if (assetManager->HasCachedAssetLoadFailure(meshHandle))
-                                    icon = m_FileIcon;
+                                auto texture = std::dynamic_pointer_cast<Texture2D>(manager->GetAsset(particle.textureHandle));
+                                if (texture)
+                                {
+                                    const auto& corners = SpriteSheetUtility::FullTextureImGuiUvCorners;
+                                    drawing->AddImage((ImTextureID)(intptr_t)texture->GetRendererID(), first, last,
+                                            ImVec2(corners.TopLeft.x, corners.TopLeft.y),
+                                            ImVec2(corners.BottomRight.x, corners.BottomRight.y), color);
+                                    return;
+                                }
                             }
+                            drawing->AddRectFilled(first, last, color);
                         }
-                    }
-
-                    ImGui::PushID(fileNameString.c_str());
-
-                    if (column > 0)
-                        ImGui::SameLine(0.0f, padding);
-
-                    const bool isItemSelected = m_SelectedItemDisplayName == fileNameString;
-                    const float cellContentHeight =
-                            thumbnailSize + ImGui::GetStyle().ItemSpacing.y + ImGui::GetTextLineHeight();
-
-                    if (isItemSelected)
-                    {
-                        const ImVec2 highlightMin = ImGui::GetCursorScreenPos();
-                        const ImVec2 highlightMax(highlightMin.x + cellWidth,
-                                                  highlightMin.y + cellContentHeight);
-                        ImDrawList* drawList = ImGui::GetWindowDrawList();
-                        drawList->AddRectFilled(
-                                highlightMin, highlightMax,
-                                ImGui::GetColorU32(ImGuiCol_Header, 0.55f), 4.0f);
-                        drawList->AddRect(
-                                highlightMin, highlightMax,
-                                ImGui::GetColorU32(ImGuiCol_NavHighlight), 4.0f, 0, 1.5f);
-                    }
-
-                    ImGui::BeginGroup();
-
-                    const float cellStartX = ImGui::GetCursorPosX();
-                    const float thumbnailOffsetX = (cellWidth - thumbnailSize) * 0.5f;
-                    ImGui::SetCursorPosX(cellStartX + thumbnailOffsetX);
-
-                    ImGui::InvisibleButton("##Thumbnail", ImVec2(thumbnailSize, thumbnailSize));
-                    const ImVec2 thumbnailBoxMin = ImGui::GetItemRectMin();
-                    DrawAspectFitThumbnail(imageThumbnail ? imageThumbnail : icon, thumbnailBoxMin,
-                                           thumbnailSize);
-
-                    if (ImGui::BeginDragDropSource())
-                    {
-                        std::wstring itemPath = relativePath.wstring();
-                        ImGui::SetDragDropPayload("CONTENT_BROWSER_ITEM", itemPath.c_str(),
-                                                  (itemPath.size() + 1) * sizeof(wchar_t));
-                        ImGui::EndDragDropSource();
-                    }
-
-                    if (directoryEntry.is_directory() && ImGui::BeginDragDropTarget())
-                    {
-                        TryAcceptPrefabDrop(path);
-                        ImGui::EndDragDropTarget();
-                    }
-
-                    const bool thumbnailDoubleClicked =
-                            ImGui::IsItemHovered()
-                            && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
-                    const bool thumbnailClicked =
-                            ImGui::IsItemClicked(ImGuiMouseButton_Left) && !thumbnailDoubleClicked;
-
-                    if (thumbnailDoubleClicked)
-                    {
-                        if (directoryEntry.is_directory())
-                        {
-                            m_CurrentDirectory /= path.filename();
-                        }
-                        else if (IsImageFileExtension(path))
-                        {
-                            if (auto assetManager = ResourceSystem::GetAssetManager())
-                            {
-                                const AssetHandle textureHandle = assetManager->ImportAsset(relativePath);
-                                if (textureHandle != 0)
-                                    m_TextureInspectorRequest = textureHandle;
-                            }
-                        }
-                        else if (path.extension() == ".anim")
-                        {
-                            m_AnimationEditorRequest = Project::GetAssetFileSystemPath(relativePath);
-                        }
-                        else if (path.extension() == ".hmaterial")
-                        {
-                            if (auto assetManager = ResourceSystem::GetAssetManager())
-                            {
-                                const AssetHandle materialHandle = assetManager->ImportAsset(relativePath);
-                                if (materialHandle != 0)
-                                    m_MaterialEditorRequest = materialHandle;
-                            }
-                        }
-                        else if (path.extension() == ".hshader")
-                        {
-                            OpenShaderAssetInIde(Project::GetAssetFileSystemPath(relativePath));
-                        }
-                        else if (path.extension() == ".himii")
-                        {
-                            RequestOpenScene(relativePath);
-                        }
-                    }
-                    else if (thumbnailClicked)
-                    {
-                        m_SelectedItemDisplayName = fileNameString;
-                    }
-
-                    const std::string truncatedFileName = TruncateTextToWidth(fileNameString.c_str(), cellWidth);
-                    const ImVec2 truncatedLabelSize = ImGui::CalcTextSize(truncatedFileName.c_str());
-                    ImGui::SetCursorPosX(cellStartX + (cellWidth - truncatedLabelSize.x) * 0.5f);
-                    ImGui::TextUnformatted(truncatedFileName.c_str());
-
-                    const bool labelDoubleClicked =
-                            ImGui::IsItemHovered()
-                            && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
-                    const bool labelClicked =
-                            ImGui::IsItemClicked(ImGuiMouseButton_Left) && !labelDoubleClicked;
-
-                    if (labelDoubleClicked)
-                    {
-                        if (directoryEntry.is_directory())
-                            m_CurrentDirectory /= path.filename();
-                        else if (path.extension() == ".himii")
-                            RequestOpenScene(relativePath);
-                    }
-                    else if (labelClicked)
-                    {
-                        m_SelectedItemDisplayName = fileNameString;
-                    }
-
-                    if (directoryEntry.is_directory() && ImGui::BeginDragDropTarget())
-                    {
-                        TryAcceptPrefabDrop(path);
-                        ImGui::EndDragDropTarget();
-                    }
-
-                    ImGui::Dummy(ImVec2(cellWidth, 0.0f));
-
-                    ImGui::EndGroup();
-
-                    if (isItemSelected && m_ScrollToSelectedItem)
-                    {
-                        ImGui::SetScrollHereY(0.5f);
-                        m_ScrollToSelectedItem = false;
-                    }
-
-                    if (directoryEntry.is_directory()
-                        && ImGui::BeginPopupContextItem("DirectoryContext"))
-                    {
-                        DrawCreateMenu(path);
-                        ImGui::EndPopup();
-                    }
-                    else if (!directoryEntry.is_directory())
-                    {
-                        std::string fileExtension = path.extension().string();
-                        std::transform(fileExtension.begin(), fileExtension.end(), fileExtension.begin(),
-                                       [](unsigned char character)
-                                       { return static_cast<char>(std::tolower(character)); });
-                        if (fileExtension == ".hmesh"
-                            && ImGui::BeginPopupContextItem("StaticMeshProductContext"))
-                        {
-                            if (ImGui::MenuItem("Reimport"))
-                                BeginStaticMeshReimport(relativePath);
-                            ImGui::EndPopup();
-                        }
-                        else if (fileExtension == ".hshader"
-                                 && ImGui::BeginPopupContextItem("ShaderAssetContext"))
-                        {
-                            if (ImGui::MenuItem("Open in IDE"))
-                                OpenShaderAssetInIde(Project::GetAssetFileSystemPath(relativePath));
-                            if (ImGui::MenuItem("Create Material From Shader"))
-                                BeginMaterialCreationFromShader(relativePath);
-                            ImGui::EndPopup();
-                        }
-                    }
-
-                    ImGui::PopID();
-
-                    column++;
-                    if (column >= columnCount)
-                        column = 0;
-                }
-
-                // The grid lives in its own child window, so the blank-area context menu must be
-                // opened here; attaching it to the parent window would only cover the detail bar.
-                if (ImGui::BeginPopupContextWindow("ContentBrowserContext",
-                                                   ImGuiPopupFlags_MouseButtonRight
-                                                           | ImGuiPopupFlags_NoOpenOverItems))
-                {
-                    DrawCreateMenu(m_CurrentDirectory);
-                    if (ImGui::MenuItem("Import Asset..."))
-                    {
-                        std::string selectedPath = FileDialog::OpenFile(
-                            "Static Mesh Sources (*.glb;*.gltf;*.fbx;*.obj)\0*.glb;*.gltf;*.fbx;*.obj\0"
-                            "Images (*.png;*.jpg;*.jpeg)\0*.png;*.jpg;*.jpeg\0"
-                            "Animations (*.anim)\0*.anim\0"
-                            "Tile Sets (*.tileset)\0*.tileset\0"
-                            "Tile Maps (*.tilemap)\0*.tilemap\0"
-                            "Particle Emitters (*.particle)\0*.particle\0"
-                            "C# Scripts (*.cs)\0*.cs\0"
-                            "All Files (*.*)\0*.*\0");
-                        if (!selectedPath.empty())
-                            ImportFilesFromPaths({selectedPath});
-                    }
-                    ImGui::EndPopup();
+                    });
+                    drawing->PopClipRect();
+                    return;
                 }
             }
-            ImGui::EndChild();
-
-            DrawContentDetailBar(contentColumnWidth);
-
-            ImGui::EndTable();
+            else
+                preview = GetOrCreateAssetThumbnail(manager.get(), handle);
         }
 
+        if (!preview)
+            preview = Lowercase(relativePath.extension().string()) == ".cs" ? m_ScriptIcon :
+                    type == AssetType::Scene || type == AssetType::Prefab ? m_SceneIcon : m_FileIcon;
+        if (preview && rectangle.z > 0 && rectangle.w > 0)
+        {
+            const auto corners = SpriteSheetUtility::PixelRectToImGuiImageUv(rectangle, preview->GetWidth(), preview->GetHeight());
+            const float scale = size / std::max(rectangle.z, rectangle.w);
+            const ImVec2 minimum(left + (size - rectangle.z * scale) / 2, top + (size - rectangle.w * scale) / 2);
+            ImGui::GetWindowDrawList()->AddImage((ImTextureID)(intptr_t)preview->GetRendererID(), minimum,
+                    ImVec2(minimum.x + rectangle.z * scale, minimum.y + rectangle.w * scale),
+                    ImVec2(corners.TopLeft.x, corners.TopLeft.y), ImVec2(corners.BottomRight.x, corners.BottomRight.y));
+        }
+        else
+            DrawAspectFitThumbnail(preview, origin, size);
+    }
+
+    void ContentBrowserPanel::DrawAssetItem(size_t index, float width)
+    {
+        const auto& entry = m_Entries[index];
+        const auto& path = entry.Path;
+        const auto relative = path.lexically_relative(m_BaseDirectory);
+        const std::string name = path.filename().u8string();
+        const auto& category = Categories[CategoryIndex(path, entry.Type)];
+        const float size = m_ListView ? ImGui::GetFrameHeight() : std::min(m_ThumbnailSize, std::max(1.0f, width - 12));
+        const float height = m_ListView ? size + 6 : size + ImGui::GetFrameHeight() + 14;
+        const bool selected = m_Selection.count(path) != 0;
+        const bool editing = m_RenamePath == path;
+        ImGui::PushID(relative.generic_u8string().c_str());
+        const ImVec2 minimum = ImGui::GetCursorScreenPos();
+        if (editing)
+            ImGui::Dummy(ImVec2(width, height));
+        else
+            ImGui::InvisibleButton("##Asset", ImVec2(width, height));
+        const ImVec2 maximum = ImGui::GetItemRectMax();
+        const bool hovered = ImGui::IsItemHovered();
+        if (selected && m_ScrollToSelectedItem && (!m_FocusRename || editing))
+        {
+            ImGui::SetScrollHereY();
+            m_ScrollToSelectedItem = false;
+        }
+        if (ImGui::IsItemVisible())
+        {
+            auto* drawing = ImGui::GetWindowDrawList();
+            if (selected || hovered)
+                drawing->AddRectFilled(minimum, maximum,
+                        ImGui::GetColorU32(selected ? ImGuiCol_HeaderActive : ImGuiCol_HeaderHovered), 4);
+            const float left = minimum.x + (m_ListView ? 8.0f : (width - size) * 0.5f);
+            const float top = minimum.y + (m_ListView ? 3.0f : 6.0f);
+            DrawPreview(relative, entry.Type, entry.Directory, left, top, size, hovered);
+            if (!entry.Directory)
+            {
+                if (m_ListView)
+                    drawing->AddRectFilled(minimum, ImVec2(minimum.x + 3, maximum.y), category.Color);
+                else
+                    drawing->AddRectFilled(ImVec2(minimum.x, top + size + 3), ImVec2(maximum.x, top + size + 6), category.Color);
+            }
+            if (!editing)
+            {
+                const float textLeft = m_ListView ? left + size + 8 : minimum.x + 4;
+                const bool showType = m_ListView && width > 280;
+                const auto label = TruncateTextToWidth(name.c_str(), maximum.x - textLeft - (showType ? 120 : 4));
+                const float x = m_ListView ? textLeft : minimum.x + (width - ImGui::CalcTextSize(label.c_str()).x) * 0.5f;
+                const float y = m_ListView ? minimum.y + (height - ImGui::GetTextLineHeight()) * 0.5f :
+                                             maximum.y - (ImGui::GetFrameHeight() + ImGui::GetTextLineHeight()) * 0.5f;
+                drawing->AddText(ImVec2(x, y), ImGui::GetColorU32(ImGuiCol_Text), label.c_str());
+                if (showType)
+                    drawing->AddText(ImVec2(maximum.x - 112, y), ImGui::GetColorU32(ImGuiCol_Text, 0.8f),
+                                     entry.Directory ? "Folder" : entry.Type == AssetType::None && path.extension() != ".cs" ?
+                                     "File" : category.Label);
+            }
+        }
+
+        if (editing)
+        {
+            const auto after = ImGui::GetCursorScreenPos();
+            const float inputWidth = width;
+            const float right = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+            ImGui::SetCursorScreenPos(ImVec2(std::min(minimum.x, right - inputWidth), maximum.y - ImGui::GetFrameHeight()));
+            ImGui::SetNextItemWidth(inputWidth);
+            if (m_FocusRename)
+            {
+                ImGui::SetKeyboardFocusHere();
+                m_FocusRename = false;
+            }
+            if (ImGui::InputText("##RenameAsset", m_RenameText.data(), m_RenameText.size(),
+                                 ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll))
+                FinishRename();
+            else if (ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsItemDeactivated())
+                m_RenamePath.clear();
+            ImGui::SetCursorScreenPos(after);
+            ImGui::Dummy(ImVec2(0, 0));
+            ImGui::PopID();
+            return;
+        }
+
+        if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+            OpenItem(path);
+        else if (ImGui::IsItemClicked() || (ImGui::IsItemClicked(ImGuiMouseButton_Right) && !selected))
+        {
+            const auto& input = ImGui::GetIO();
+            if (!input.KeyCtrl)
+                m_Selection.clear();
+            if (input.KeyShift && !m_SelectionAnchor.empty())
+            {
+                const auto anchor = std::find_if(m_Entries.begin(), m_Entries.end(),
+                        [&](const BrowserEntry& candidate) { return candidate.Path == m_SelectionAnchor; });
+                const size_t first = anchor == m_Entries.end() ? index : static_cast<size_t>(anchor - m_Entries.begin());
+                for (size_t position = std::min(first, index); position <= std::max(first, index); ++position)
+                    m_Selection.insert(m_Entries[position].Path);
+            }
+            else
+            {
+                if (input.KeyCtrl && selected)
+                    m_Selection.erase(path);
+                else
+                    m_Selection.insert(path);
+                m_SelectionAnchor = path;
+            }
+        }
+        if (ImGui::BeginDragDropSource())
+        {
+            const auto itemPath = relative.wstring();
+            ImGui::SetDragDropPayload("CONTENT_BROWSER_ITEM", itemPath.c_str(), (itemPath.size() + 1) * sizeof(wchar_t));
+            ImGui::TextUnformatted(name.c_str());
+            ImGui::EndDragDropSource();
+        }
+        if (entry.Directory && ImGui::BeginDragDropTarget())
+        {
+            TryAcceptPrefabDrop(path);
+            ImGui::EndDragDropTarget();
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+            ImGui::SetTooltip("%s", relative.generic_u8string().c_str());
+        if (ImGui::BeginPopupContextItem("AssetMenu"))
+        {
+            if (entry.Directory)
+                DrawCreateMenu(path);
+            if (ImGui::MenuItem("Rename", "F2", false, m_Selection.size() == 1))
+                BeginRename(path);
+            if (!entry.Directory && ImGui::MenuItem("Duplicate", "Ctrl+D"))
+                DuplicateSelection();
+            if (m_Favorites.count(path))
+            {
+                if (ImGui::MenuItem("Remove from Favorites"))
+                    m_Favorites.erase(path);
+            }
+            else if (ImGui::MenuItem("Add to Favorites"))
+                m_Favorites.insert(path);
+            if (entry.Type == AssetType::Mesh && ImGui::MenuItem("Reimport"))
+                BeginStaticMeshReimport(relative);
+            if (entry.Type == AssetType::Shader)
+            {
+                if (ImGui::MenuItem("Open in IDE"))
+                    OpenShaderAssetInIde(path);
+                if (ImGui::MenuItem("Create Material From Shader"))
+                    BeginMaterialCreationFromShader(relative);
+            }
+            ImGui::EndPopup();
+        }
+        ImGui::PopID();
+    }
+
+    void ContentBrowserPanel::DrawAssetGrid()
+    {
+        if (m_RefreshEntries || ImGui::GetTime() >= m_NextRefresh)
+            RebuildEntries();
+        if (m_ScrollToTop)
+        {
+            ImGui::SetScrollY(0);
+            m_ScrollToTop = false;
+        }
+        if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput
+            && m_RenamePath.empty() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup))
+        {
+            if (m_Selection.size() == 1 && ImGui::IsKeyPressed(ImGuiKey_F2, false))
+                BeginRename(*m_Selection.begin());
+            if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false))
+                DuplicateSelection();
+        }
+        if (m_PrefabDropEnabled)
+        {
+            ImGuiWindow* window = ImGui::GetCurrentWindow();
+            if (ImGui::BeginDragDropTargetCustom(window->InnerRect, window->ID))
+            {
+                TryAcceptPrefabDrop(m_CurrentDirectory);
+                ImGui::EndDragDropTarget();
+            }
+        }
+        const float available = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+        const float gap = ImGui::GetStyle().ItemSpacing.x;
+        const int columns = m_ListView ? 1 : std::max(1, static_cast<int>((available + gap) / (m_ThumbnailSize + 16 + gap)));
+        const float width = std::floor((available + gap) / columns - gap);
+        const float start = ImGui::GetCursorPosX();
+        const float top = ImGui::GetCursorPosY();
+        const float height = m_ListView ? ImGui::GetFrameHeight() + 6 :
+                std::min(m_ThumbnailSize, std::max(1.0f, width - 12)) + ImGui::GetFrameHeight() + 14;
+        const float stride = height + ImGui::GetStyle().ItemSpacing.y;
+        const int rows = static_cast<int>((m_Entries.size() + columns - 1) / columns);
+        ImGuiListClipper clipper;
+        clipper.Begin(rows, stride);
+        if (m_ScrollToSelectedItem || !m_RenamePath.empty())
+        {
+            for (size_t index = 0; index < m_Entries.size(); ++index)
+                if (m_RenamePath.empty() ? m_Selection.count(m_Entries[index].Path) != 0 : m_RenamePath == m_Entries[index].Path)
+                {
+                    clipper.IncludeItemByIndex(static_cast<int>(index / columns));
+                    break;
+                }
+        }
+        while (clipper.Step())
+        {
+            for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row)
+            {
+                for (int column = 0; column < columns; ++column)
+                {
+                    const size_t index = static_cast<size_t>(row) * columns + column;
+                    if (index >= m_Entries.size())
+                        break;
+                    ImGui::SetCursorPos(ImVec2(start + column * (width + gap), top + row * stride));
+                    DrawAssetItem(index, width);
+                }
+            }
+        }
+        if (m_Entries.empty())
+            ImGui::TextDisabled(m_Search[0] || m_TypeFilter ? "No matching assets" : "Empty folder");
+        if (ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            m_Selection.clear();
+        if (ImGui::BeginPopupContextWindow("ContentBrowserContext",
+                        ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems))
+        {
+            DrawCreateMenu(m_CurrentDirectory);
+            if (ImGui::MenuItem("Refresh Previews"))
+                m_RefreshPreviews = true;
+            if (ImGui::MenuItem("Import Asset..."))
+            {
+                std::string selectedPath = FileDialog::OpenFile(
+                    "Static Mesh Sources (*.glb;*.gltf;*.fbx;*.obj)\0*.glb;*.gltf;*.fbx;*.obj\0"
+                    "Images (*.png;*.jpg;*.jpeg)\0*.png;*.jpg;*.jpeg\0"
+                    "Animations (*.anim)\0*.anim\0"
+                    "Tile Sets (*.tileset)\0*.tileset\0"
+                    "Tile Maps (*.tilemap)\0*.tilemap\0"
+                    "Particle Emitters (*.particle)\0*.particle\0"
+                    "C# Scripts (*.cs)\0*.cs\0"
+                    "All Files (*.*)\0*.*\0");
+                if (!selectedPath.empty())
+                    ImportFilesFromPaths({selectedPath});
+            }
+            ImGui::EndPopup();
+        }
+    }
+
+    void ContentBrowserPanel::OnImGuiRender()
+    {
+        const bool visible = ImGui::Begin("Content Browser");
+        m_HasFocus = visible && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+        if (!visible || !Project::GetActive())
+        {
+            if (visible)
+                ImGui::TextUnformatted("Please open a project.");
+            ImGui::End();
+            return;
+        }
+        if (m_BaseDirectory != Project::GetAssetDirectory() || m_RefreshPreviews)
+        {
+            Refresh();
+            m_RefreshPreviews = false;
+        }
+        std::error_code error;
+        if (!std::filesystem::is_directory(m_CurrentDirectory, error))
+            Navigate(m_BaseDirectory);
+        if (auto manager = ResourceSystem::GetAssetManager())
+            ProcessPendingAssetThumbnails(manager.get(), 2);
+        if (ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows))
+        {
+            auto paths = EditorExternalFileDrop::ConsumePendingPaths();
+            if (!paths.empty())
+                ImportFilesFromPaths(paths);
+        }
+
+        DrawNavigation();
+        ImGui::Separator();
+        if (ImGui::BeginTable("ContentBrowserTable", 2,
+                ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp))
+        {
+            ImGui::TableSetupColumn("Folders", ImGuiTableColumnFlags_WidthFixed, 185);
+            ImGui::TableSetupColumn("Assets", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableNextColumn();
+            if (ImGui::BeginChild("##Folders"))
+            {
+                DrawShortcuts();
+                DrawTree(m_BaseDirectory, m_BaseDirectory);
+            }
+            ImGui::EndChild();
+            ImGui::TableNextColumn();
+            if (ImGui::BeginChild("##Breadcrumbs", ImVec2(0, ImGui::GetFrameHeight() + 2),
+                                  ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar))
+            {
+                std::vector<std::filesystem::path> trail;
+                for (auto path = m_CurrentDirectory; !path.empty(); path = path.parent_path())
+                {
+                    trail.push_back(path);
+                    if (path == m_BaseDirectory || path == path.parent_path())
+                        break;
+                }
+                for (auto iterator = trail.rbegin(); iterator != trail.rend(); ++iterator)
+                {
+                    if (iterator != trail.rbegin())
+                    {
+                        ImGui::SameLine();
+                        ImGui::TextDisabled(">");
+                        ImGui::SameLine();
+                    }
+                    ImGui::PushID(iterator->u8string().c_str());
+                    if (ImGui::Button(*iterator == m_BaseDirectory ? "Assets" : iterator->filename().u8string().c_str()))
+                        Navigate(*iterator);
+                    if (ImGui::BeginDragDropTarget())
+                    {
+                        TryAcceptPrefabDrop(*iterator);
+                        ImGui::EndDragDropTarget();
+                    }
+                    ImGui::PopID();
+                }
+                if (m_RefreshEntries)
+                    ImGui::SetScrollHereX(1.0f);
+            }
+            ImGui::EndChild();
+            const float footer = ImGui::GetFrameHeightWithSpacing() *
+                    (ImGui::GetContentRegionAvail().x > 350 ? 1 : 2);
+            if (ImGui::BeginChild("##AssetGrid", ImVec2(0, -footer)))
+                DrawAssetGrid();
+            ImGui::EndChild();
+            DrawContentDetailBar();
+            ImGui::EndTable();
+        }
+        if (!m_PendingDirectory.empty())
+        {
+            Navigate(m_PendingDirectory);
+            m_PendingDirectory.clear();
+        }
+        if (m_ConfirmScriptCopy)
+        {
+            ImGui::OpenPopup("Duplicate scripts?");
+            m_ConfirmScriptCopy = false;
+        }
+        if (ImGui::BeginPopupModal("Duplicate scripts?", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        {
+            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28);
+            ImGui::TextUnformatted("The copies will keep their C# type names. Duplicate types can prevent "
+                                   "compilation until you rename them in the copied files.");
+            ImGui::PopTextWrapPos();
+            if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape))
+                ImGui::CloseCurrentPopup();
+            ImGui::SetItemDefaultFocus();
+            ImGui::SameLine();
+            if (ImGui::Button("Copy files"))
+            {
+                DuplicateSelection(true);
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+        if (!m_OperationError.empty())
+            ImGui::OpenPopup("Asset operation");
+        if (ImGui::BeginPopupModal("Asset operation", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        {
+            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28);
+            ImGui::TextUnformatted(m_OperationError.c_str());
+            ImGui::PopTextWrapPos();
+            if (ImGui::Button("OK"))
+            {
+                m_OperationError.clear();
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
         DrawCreationModal();
         DrawStaticMeshImportDialogIfNeeded();
         ImGui::End();
     }
 
-    void ContentBrowserPanel::DrawCreateMenu(const std::filesystem::path &targetDirectory)
+    void ContentBrowserPanel::DrawCreateMenu(const std::filesystem::path &targetDirectory, bool nested)
     {
-        if (!ImGui::BeginMenu("Create"))
+        if (nested && !ImGui::BeginMenu("Create"))
             return;
 
         if (ImGui::MenuItem("Folder"))
@@ -660,7 +1141,8 @@ namespace Himii
             ImGui::EndMenu();
         }
 
-        ImGui::EndMenu();
+        if (nested)
+            ImGui::EndMenu();
     }
 
     void ContentBrowserPanel::BeginCreation(CreationType creationType,
@@ -773,7 +1255,7 @@ namespace Himii
             return false;
         }
 
-        if (m_PendingCreationType == CreationType::CSharpScript)
+        if (m_PendingCreationType == CreationType::CSharpScript && m_RenamePath.empty())
         {
             const auto validIdentifierStart = [](unsigned char character)
             {
@@ -894,44 +1376,34 @@ namespace Himii
         }
 
         bool created = false;
-        std::string createdFileName;
         switch (m_PendingCreationType)
         {
             case CreationType::Folder:
                 created = CreateFolder(m_CreationTargetDirectory, itemName);
-                createdFileName = itemName;
                 break;
             case CreationType::CSharpScript:
                 created = CreateCSharpScript(m_CreationTargetDirectory, itemName);
-                createdFileName = itemName + ".cs";
                 break;
             case CreationType::Scene:
                 created = CreateSceneAsset(m_CreationTargetDirectory, itemName);
-                createdFileName = itemName + ".himii";
                 break;
             case CreationType::Material:
                 created = CreateMaterialAsset(m_CreationTargetDirectory, itemName, m_PendingCreationShaderHandle);
-                createdFileName = itemName + ".hmaterial";
                 break;
             case CreationType::Shader:
                 created = CreateShaderAsset(m_CreationTargetDirectory, itemName);
-                createdFileName = itemName + ".hshader";
                 break;
             case CreationType::ParticleEmitter:
                 created = CreateParticleEmitterAsset(m_CreationTargetDirectory, itemName);
-                createdFileName = itemName + ".particle";
                 break;
             case CreationType::SpriteAnimation:
                 created = CreateSpriteAnimationAsset(m_CreationTargetDirectory, itemName);
-                createdFileName = itemName + ".anim";
                 break;
             case CreationType::TileMap:
                 created = CreateTileMapAssetPair(m_CreationTargetDirectory, itemName);
-                createdFileName = itemName + ".tilemap";
                 break;
             case CreationType::TileSet:
                 created = CreateTileSetAsset(m_CreationTargetDirectory, itemName);
-                createdFileName = itemName + ".tileset";
                 break;
             case CreationType::None:
             default:
@@ -946,7 +1418,9 @@ namespace Himii
             return false;
         }
 
-        m_SelectedItemDisplayName = createdFileName;
+        Navigate(m_CreationTargetDirectory);
+        m_Selection = {expectedItemPath};
+        m_SelectionAnchor = expectedItemPath;
         m_ScrollToSelectedItem = true;
         m_PendingCreationShaderHandle = 0;
         if (m_PendingCreationType == CreationType::CSharpScript && m_OnScriptChanged)
@@ -980,14 +1454,14 @@ namespace Himii
     void ContentBrowserPanel::DrawTree(const std::filesystem::path& path,
                                        const std::filesystem::path& assetsPath)
     {
-        std::string displayName = path.filename().string();
+        std::string displayName = path.filename().u8string();
         if (displayName.empty())
             displayName = path.string();
         if (NormalizePath(path) == NormalizePath(assetsPath))
             displayName = "Assets";
 
         ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick
-                                   | ImGuiTreeNodeFlags_SpanAvailWidth;
+                                   | ImGuiTreeNodeFlags_SpanFullWidth | ImGuiTreeNodeFlags_DrawLinesToNodes;
 
         if (NormalizePath(path) == NormalizePath(m_CurrentDirectory))
             flags |= ImGuiTreeNodeFlags_Selected;
@@ -995,10 +1469,12 @@ namespace Himii
         if (IsOnPathToCurrentDirectory(path))
             flags |= ImGuiTreeNodeFlags_DefaultOpen;
 
-        const bool opened = ImGui::TreeNodeEx(displayName.c_str(), flags);
+        if (m_ScrollToTop && path != m_CurrentDirectory && IsOnPathToCurrentDirectory(path))
+            ImGui::SetNextItemOpen(true);
+        const bool opened = ImGui::TreeNodeEx(path.generic_u8string().c_str(), flags, "%s", displayName.c_str());
 
-        if (ImGui::IsItemClicked())
-            m_CurrentDirectory = path;
+        if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
+            Navigate(path);
 
         if (ImGui::BeginDragDropTarget())
         {
@@ -1008,20 +1484,40 @@ namespace Himii
 
         if (opened)
         {
-            for (auto& directoryEntry : std::filesystem::directory_iterator(path))
+            std::vector<std::filesystem::path> folders;
+            std::error_code error;
+            for (std::filesystem::directory_iterator iterator(path, std::filesystem::directory_options::skip_permission_denied, error);
+                 !error && iterator != std::filesystem::directory_iterator{}; iterator.increment(error))
             {
-                if (directoryEntry.is_directory())
-                    DrawTree(directoryEntry.path(), assetsPath);
+                if (iterator->is_directory(error) && !iterator->is_symlink(error)
+                    && !ShouldHideFromContentBrowser(iterator->path().lexically_relative(assetsPath)))
+                    folders.push_back(iterator->path());
             }
+            std::sort(folders.begin(), folders.end());
+            for (const auto& folder : folders)
+                DrawTree(folder, assetsPath);
             ImGui::TreePop();
         }
     }
     void ContentBrowserPanel::Refresh()
     {
         m_ImageThumbnailCache.clear();
-        ClearMaterialThumbnailCache();
-        if (Project::GetActive())
-            m_CurrentDirectory = Project::GetAssetDirectory();
+        ClearAssetThumbnailCache();
+        m_Waveforms.clear();
+        m_ParticlePreviews.clear();
+        m_EmissionRemainders.clear();
+        m_RefreshEntries = true;
+        if (Project::GetActive() && m_BaseDirectory != Project::GetAssetDirectory())
+        {
+            m_BaseDirectory = Project::GetAssetDirectory();
+            m_Recent.clear();
+            m_Favorites.clear();
+            m_PendingDirectory.clear();
+            m_ConfirmScriptCopy = false;
+            m_OperationError.clear();
+            m_Entries.clear();
+            Navigate(m_BaseDirectory);
+        }
     }
 
     std::filesystem::path ContentBrowserPanel::ResolveUniqueDestination(
@@ -1121,6 +1617,7 @@ namespace Himii
 
     void ContentBrowserPanel::ImportFilesFromPaths(const std::vector<std::filesystem::path>& sourcePaths)
     {
+        m_RefreshEntries = true;
         if (!Project::GetActive() || sourcePaths.empty())
             return;
 
@@ -1507,6 +2004,6 @@ namespace Himii
         }
 
         assetManager->SerializeAssetRegistry();
-        m_ImageThumbnailCache.clear();
+        m_RefreshPreviews = true;
     }
 } // namespace Himii

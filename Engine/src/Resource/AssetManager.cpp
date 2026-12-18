@@ -114,7 +114,7 @@ namespace Himii
             if (!targetMaterial.TryGetTextureParameter(parameterName, textureHandle, textureRelativePath))
                 return;
 
-            if (!textureRelativePath.empty())
+            if (!IsAssetHandleValid(textureHandle) && !textureRelativePath.empty())
             {
                 const std::filesystem::path relativePath(textureRelativePath);
                 const std::filesystem::path absolutePath = Project::GetAssetFileSystemPath(relativePath);
@@ -124,8 +124,7 @@ namespace Himii
                     return;
                 }
 
-                if (!IsAssetHandleValid(textureHandle))
-                    textureHandle = ImportAsset(relativePath);
+                textureHandle = ImportAsset(relativePath);
             }
 
             if (textureHandle != 0 && IsAssetHandleValid(textureHandle))
@@ -199,6 +198,189 @@ namespace Himii
         return 0;
     }
 
+    namespace
+    {
+        bool ValidateAssetDestination(const std::filesystem::path& source, const std::filesystem::path& destination,
+                                      std::string& errorMessage)
+        {
+            errorMessage.clear();
+            if (!Project::GetActive() || source.has_root_path() || destination.has_root_path()
+                || source.lexically_normal() != source || destination.lexically_normal() != destination
+                || std::find(source.begin(), source.end(), "..") != source.end()
+                || source.parent_path() != destination.parent_path() || !source.has_filename()
+                || !destination.has_filename() || destination.filename() == "." || destination.filename() == ".."
+                || source.filename() == "." || source.filename() == ".."
+                || destination.filename().string().find_first_of("<>:\"|?*") != std::string::npos)
+            {
+                errorMessage = "Choose a valid name in the same asset folder.";
+                return false;
+            }
+            const auto root = std::filesystem::canonical(Project::GetAssetDirectory());
+            const auto original = Project::GetAssetFileSystemPath(source);
+            const auto target = Project::GetAssetFileSystemPath(destination);
+            const auto relative = std::filesystem::canonical(original).lexically_relative(root);
+            if (relative.empty() || relative == "." || *relative.begin() == ".."
+                || std::filesystem::is_symlink(original)
+                || (!std::filesystem::is_directory(original) && (!std::filesystem::is_regular_file(original)
+                    || source.extension() != destination.extension())))
+            {
+                errorMessage = "Select an asset inside this project and keep its file type.";
+                return false;
+            }
+            if (std::filesystem::exists(std::filesystem::symlink_status(target))
+                || std::filesystem::exists(std::filesystem::symlink_status(TextureImportSerializer::GetMetaPath(target))))
+            {
+                errorMessage = "The destination or its metadata already exists.";
+                return false;
+            }
+            return true;
+        }
+    }
+
+    bool AssetManager::RenameAsset(const std::filesystem::path& source, const std::filesystem::path& destination,
+                                   std::string& errorMessage)
+    {
+        std::filesystem::path original, target, originalMetadata, targetMetadata;
+        bool moved = false;
+        bool movedMetadata = false;
+        bool updatedRegistry = false;
+        std::vector<std::pair<AssetHandle, std::filesystem::path>> changes;
+        try
+        {
+            if (!ValidateAssetDestination(source, destination, errorMessage))
+                return false;
+            original = Project::GetAssetFileSystemPath(source);
+            target = Project::GetAssetFileSystemPath(destination);
+            originalMetadata = TextureImportSerializer::GetMetaPath(original);
+            targetMetadata = TextureImportSerializer::GetMetaPath(target);
+            const bool directory = std::filesystem::is_directory(original);
+            for (const auto& [handle, metadata] : m_AssetRegistry)
+            {
+                const auto suffix = metadata.FilePath.lexically_relative(source);
+                if (suffix.empty() || *suffix.begin() == ".." || (!directory && suffix != "."))
+                    continue;
+                const auto replacement = directory ? destination / suffix : destination;
+                if (FindAssetHandleByFilePath(replacement) != 0)
+                    throw std::runtime_error("The destination is already registered.");
+                changes.emplace_back(handle, replacement);
+            }
+            std::filesystem::rename(original, target);
+            moved = true;
+            if (!directory && std::filesystem::exists(originalMetadata))
+            {
+                std::filesystem::rename(originalMetadata, targetMetadata);
+                movedMetadata = true;
+            }
+            for (auto& [handle, replacement] : changes)
+                m_AssetRegistry.at(handle).FilePath.swap(replacement);
+            updatedRegistry = true;
+            if (!changes.empty() && !WriteAssetRegistry())
+                throw std::runtime_error("Could not save the asset registry.");
+            return true;
+        }
+        catch (const std::exception& exception)
+        {
+            errorMessage = exception.what();
+            if (updatedRegistry)
+                for (auto& [handle, previous] : changes)
+                    m_AssetRegistry.at(handle).FilePath.swap(previous);
+            std::error_code metadataError, fileError;
+            if (movedMetadata)
+                std::filesystem::rename(targetMetadata, originalMetadata, metadataError);
+            if (moved)
+                std::filesystem::rename(target, original, fileError);
+            if (metadataError || fileError)
+                errorMessage += " Could not restore the original paths.";
+            return false;
+        }
+    }
+
+    bool AssetManager::DuplicateAsset(const std::filesystem::path& source, const std::filesystem::path& destination,
+                                      std::string& errorMessage)
+    {
+        std::filesystem::path target, targetMetadata;
+        bool created = false;
+        bool createdMetadata = false;
+        AssetHandle handle = 0;
+        try
+        {
+            if (!ValidateAssetDestination(source, destination, errorMessage))
+                return false;
+            const auto original = Project::GetAssetFileSystemPath(source);
+            target = Project::GetAssetFileSystemPath(destination);
+            targetMetadata = TextureImportSerializer::GetMetaPath(target);
+            if (!std::filesystem::is_regular_file(original) || FindAssetHandleByFilePath(destination) != 0)
+                throw std::runtime_error("Choose a file and an unused asset name.");
+            const auto type = GetAssetTypeFromExtension(source.extension().string());
+            const auto originalMetadata = TextureImportSerializer::GetMetaPath(original);
+            if (std::filesystem::is_symlink(originalMetadata))
+                throw std::runtime_error("Linked metadata cannot be duplicated.");
+            TextureImportData textureSettings;
+            const bool hasMetadata = std::filesystem::exists(originalMetadata);
+            if (type == AssetType::Texture2D && hasMetadata
+                && !TextureImportSerializer::Deserialize(original, textureSettings))
+                throw std::runtime_error("Could not read texture import settings.");
+            if (!std::filesystem::copy_file(original, target))
+                throw std::runtime_error("Could not copy the asset.");
+            created = true;
+            if (type == AssetType::Texture2D)
+                createdMetadata = true;
+            if (type != AssetType::None)
+            {
+                handle = ImportAsset(destination);
+                if (handle == 0)
+                    throw std::runtime_error("Could not register the copy.");
+            }
+            if (type == AssetType::Texture2D)
+            {
+                if (hasMetadata)
+                {
+                    textureSettings.TextureHandle = handle;
+                    for (auto& sprite : textureSettings.Sprites)
+                        sprite.Handle = AssetHandle();
+                    m_TextureImportData[handle] = std::move(textureSettings);
+                }
+                if (!SaveTextureImportData(handle))
+                    throw std::runtime_error("Could not save the copied texture settings.");
+            }
+            else if (type == AssetType::Mesh && hasMetadata)
+                createdMetadata = std::filesystem::copy_file(originalMetadata, targetMetadata);
+            else if (type == AssetType::Material || type == AssetType::Shader || type == AssetType::SpriteAnimation
+                     || type == AssetType::ParticleEmitter || type == AssetType::TileMap || type == AssetType::TileSet)
+            {
+                // 仅替换文件自身的标识，保留材质参数、动画帧等引用。
+                YAML::Node data = YAML::LoadFile(original.string());
+                if (!data.IsMap())
+                    throw std::runtime_error("Invalid asset document.");
+                data["Handle"] = static_cast<uint64_t>(handle);
+                std::ofstream output(target);
+                output << data;
+                output.close();
+                if (!output)
+                    throw std::runtime_error("Could not save the copied asset.");
+            }
+            if (handle != 0 && !WriteAssetRegistry())
+                throw std::runtime_error("Could not save the asset registry.");
+            return true;
+        }
+        catch (const std::exception& exception)
+        {
+            errorMessage = exception.what();
+            if (handle != 0)
+            {
+                UnregisterSpritesForTexture(handle);
+                m_TextureImportData.erase(handle);
+                m_AssetRegistry.erase(handle);
+            }
+            std::error_code cleanupError;
+            if (createdMetadata)
+                std::filesystem::remove(targetMetadata, cleanupError);
+            if (created)
+                std::filesystem::remove(target, cleanupError);
+            return false;
+        }
+    }
+
     bool AssetManager::IsAssetHandleValid(AssetHandle handle) const
     {
         return handle != 0 && m_AssetRegistry.find(handle) != m_AssetRegistry.end();
@@ -230,6 +412,12 @@ namespace Himii
 
     void AssetManager::SerializeAssetRegistry()
     {
+        if (!WriteAssetRegistry())
+            HIMII_CORE_ERROR("Failed to save asset registry.");
+    }
+
+    bool AssetManager::WriteAssetRegistry() const
+    {
         auto path = Project::GetAssetRegistryPath();
 
         HIMII_CORE_INFO("Serializing AssetRegistry to: {0}, Count: {1}", path.string(), m_AssetRegistry.size());
@@ -250,8 +438,26 @@ namespace Himii
         out << YAML::EndSeq;
         out << YAML::EndMap;
 
-        std::ofstream outputFile(path);
+        // 完整写入同目录的临时文件后再替换登记表，避免磁盘写入失败时截断现有内容。
+        if (!out.good())
+            return false;
+        const auto temporary = path.parent_path() / std::to_string(static_cast<uint64_t>(UUID()));
+        std::error_code error;
+        if (std::filesystem::exists(temporary, error) || error)
+            return false;
+        std::ofstream outputFile(temporary);
+        if (!outputFile)
+            return false;
         outputFile << out.c_str();
+        outputFile.close();
+        if (outputFile.good())
+        {
+            std::filesystem::rename(temporary, path, error);
+            if (!error)
+                return true;
+        }
+        std::filesystem::remove(temporary, error);
+        return false;
     }
 
     bool AssetManager::DeserializeAssetRegistry()

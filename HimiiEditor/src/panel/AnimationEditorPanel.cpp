@@ -721,6 +721,7 @@ namespace Himii
         m_CurrentAnimation->EnsureClip(SpriteAnimationDefaultClipName);
         m_CurrentAnimationName = SpriteAnimationDefaultClipName;
         m_CurrentFilePath.clear();
+        m_RegisteredAnimationHandle = 0;
         m_PreviewFrameIndex = 0;
         m_SelectedFrameIndex = -1;
         m_IsPlaying = false;
@@ -736,6 +737,10 @@ namespace Himii
 
         m_CurrentAnimation = animation;
         m_CurrentFilePath = path;
+        m_RegisteredAnimationHandle = 0;
+        if (auto manager = ResourceSystem::GetAssetManager())
+            m_RegisteredAnimationHandle = manager->FindAssetHandleByFilePath(
+                    path.lexically_relative(Project::GetAssetDirectory()));
 
         if (m_CurrentAnimation->HasAnimation(SpriteAnimationDefaultClipName))
             m_CurrentAnimationName = SpriteAnimationDefaultClipName;
@@ -767,6 +772,7 @@ namespace Himii
         if (!filepath.empty())
         {
             m_CurrentFilePath = filepath;
+            m_RegisteredAnimationHandle = 0;
             SaveAnimation();
         }
     }
@@ -782,6 +788,16 @@ namespace Himii
             return;
         }
 
+        // 编辑期间资源或上级目录可能已经改名，保存时按登记标识解析当前路径。
+        if (m_RegisteredAnimationHandle != 0)
+        {
+            auto manager = ResourceSystem::GetAssetManager();
+            if (!manager || !manager->IsAssetHandleValid(m_RegisteredAnimationHandle))
+                return;
+            m_CurrentFilePath = Project::GetAssetFileSystemPath(
+                    manager->GetAssetRegistry().at(m_RegisteredAnimationHandle).FilePath);
+            m_CurrentAnimation->Handle = m_RegisteredAnimationHandle;
+        }
         SpriteAnimationSerializer::Serialize(m_CurrentFilePath, m_CurrentAnimation);
 
         if (!Project::GetActive())
@@ -800,7 +816,11 @@ namespace Himii
 
         const AssetHandle importedHandle = assetManager->ImportAsset(relativePath);
         if (importedHandle != 0)
+        {
+            m_RegisteredAnimationHandle = importedHandle;
             m_CurrentAnimation->Handle = importedHandle;
+            assetManager->UnloadAsset(importedHandle);
+        }
 
         m_IsDirty = false;
         HIMII_CORE_INFO("Animation saved: {0}", m_CurrentFilePath.string());

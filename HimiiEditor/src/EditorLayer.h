@@ -37,6 +37,7 @@ namespace Himii
         bool OnMouseButtonPressed(MouseButtonPressedEvent &e);
 
         void OnOverlayRender();
+        void DrawViewportTools();
         float ResolvePrimaryCameraExposure();
         void EnsureSceneDisplayFramebuffer(uint32_t width, uint32_t height);
         void EnsureGameDisplayFramebuffer(uint32_t width, uint32_t height);
@@ -146,6 +147,7 @@ namespace Himii
 
         std::filesystem::path m_EditorScenePath;
         std::filesystem::path m_CSharpProjectPath;
+        std::filesystem::path m_ActiveProjectFilePath;
 
         Entity m_SquareEntity;
         Entity m_CameraEntity;
@@ -188,6 +190,8 @@ namespace Himii
         int m_GizmoType = -1;
 
         bool m_ShowPhysicsColliders = false;
+        bool m_ShowLightGizmos = true;
+        bool m_ShowCameraGizmos = true;
         bool m_ShowGrid = true;
 
         enum class SceneState {
@@ -235,7 +239,6 @@ namespace Himii
         bool m_WasScriptCompiling = false;
         bool m_NotifyReloadAfterCompile = false;
 
-        Ref<Texture2D> m_IconPlay, m_IconStop, m_IconSimulate;
         Ref<Texture2D> m_IconLightGizmo, m_IconCameraGizmo;
         Ref<Texture2D> m_EngineSplashTexture;
         Ref<TextureCube> m_SkyboxTexture;
