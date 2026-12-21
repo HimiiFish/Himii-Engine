@@ -2,7 +2,6 @@
 
 #include "EngineCore/Core/Core.h"
 #include <cstdint>
-#include <vector>
 
 namespace Himii
 {
@@ -25,11 +24,11 @@ namespace Himii
         static SceneColorResolveEncoding SelectEncoding(bool projectIsTwoDimensional,
                                                         bool cameraIsOrthographic);
 
-        /// 将 HDR 颜色写入当前显示目标。提供选择时，附件 1 必须是对应的整数拾取图，末项为主选择。
+        /// 将 HDR 颜色写入当前显示目标。可选遮罩的整数附件 1 仅包含所选实体，主选择使用较亮的描边。
         static void Resolve(const Ref<Framebuffer> &sourceFramebuffer, float exposure,
                             SceneColorResolveEncoding encoding =
                                     SceneColorResolveEncoding::SceneReferredFilmic,
-                            const std::vector<uint32_t> &selection = {});
+                            const Ref<Framebuffer> &selectionMask = {}, uint32_t activeIdentifier = 0);
 
         /// 无主相机时使用的默认曝光。
         static constexpr float DefaultExposure = 1.0f;

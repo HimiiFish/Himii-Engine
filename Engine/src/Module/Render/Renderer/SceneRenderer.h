@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 #include <glm/mat4x4.hpp>
 
 namespace Himii
@@ -8,6 +9,7 @@ namespace Himii
     class Scene;
     class EditorCamera;
     class SceneCamera;
+    class Entity;
 
     /// 场景世界内容绘制（精灵 / Tilemap / 网格 / 粒子等）。
     class SceneRenderer
@@ -21,5 +23,8 @@ namespace Himii
 
         /// 用编辑相机绘制世界（Editor / Simulate 共用）。
         static void RenderWorld(Scene &scene, EditorCamera &camera);
+
+        /// 只将所选实体绘入当前独立目标的整数附件 1，调用方须将该附件清为 -1 并清空深度。
+        static void RenderSelectionMask(Scene &scene, EditorCamera &camera, const std::vector<Entity> &selection);
     };
 }

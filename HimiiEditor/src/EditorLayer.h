@@ -173,6 +173,7 @@ namespace Himii
         // Scene 视口：HDR 世界色 + 实体 ID；ImGui 显示 LDR resolve 结果
         Ref<Framebuffer> m_Framebuffer;
         Ref<Framebuffer> m_SceneDisplayFramebuffer;
+        Ref<Framebuffer> m_SelectionMask;
         Ref<Framebuffer> m_GameFramebuffer;
         Ref<Framebuffer> m_CameraPreviewFramebuffer;
         Ref<Framebuffer> m_CameraPreviewDisplay;

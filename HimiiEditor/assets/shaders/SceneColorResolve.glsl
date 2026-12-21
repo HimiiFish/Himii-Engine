@@ -33,34 +33,12 @@ layout(std140, binding = 5) uniform SceneColorResolveUniforms
 
 layout(binding = 0) uniform sampler2D u_HdrColorTexture;
 layout(binding = 1) uniform isampler2D u_EntityIdentifiers;
-layout(binding = 2) uniform sampler2D u_Selection;
 
 int SelectionLevel(int identifier)
 {
 	if (identifier == -1)
 		return 0;
-	uint value = uint(identifier);
-	if (value == u_SelectionParameters.y)
-		return 2;
-	if (u_SelectionParameters.x == 1u)
-		return 0;
-
-	int width = textureSize(u_Selection, 0).x;
-	int first = 0;
-	int last = int(u_SelectionParameters.x);
-	while (first < last)
-	{
-		int middle = (first + last) / 2;
-		ivec2 coordinate = ivec2(middle % width, middle / width);
-		uint candidate = packUnorm4x8(texelFetch(u_Selection, coordinate, 0));
-		if (candidate == value)
-			return 1;
-		if (candidate < value)
-			first = middle + 1;
-		else
-			last = middle;
-	}
-	return 0;
+	return uint(identifier) == u_SelectionParameters.y ? 2 : 1;
 }
 
 vec4 DrawSelectionOutline(vec4 color)

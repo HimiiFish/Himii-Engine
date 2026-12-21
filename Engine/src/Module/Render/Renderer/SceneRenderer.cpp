@@ -472,31 +472,58 @@ namespace Himii
             }
         }
 
+        void DrawTilemapComponent(Scene &scene, entt::entity entityHandle, const TilemapComponent &tilemap,
+                                  AssetManager *assetManager)
+        {
+            if (!assetManager || tilemap.TileMapHandle == 0)
+                return;
+
+            auto mapAsset = ResourceSystem::GetAsset(tilemap.TileMapHandle);
+            if (!mapAsset)
+                return;
+            auto mapData = std::static_pointer_cast<TileMapData>(mapAsset);
+
+            Ref<TileSet> tileSet = nullptr;
+            if (mapData->GetTileSetHandle() != 0)
+            {
+                auto tileSetAsset = ResourceSystem::GetAsset(mapData->GetTileSetHandle());
+                if (tileSetAsset)
+                    tileSet = std::static_pointer_cast<TileSet>(tileSetAsset);
+            }
+
+            Renderer2D::DrawTilemap(scene.GetEntityWorldTransformMatrix({entityHandle, &scene}),
+                                    mapData, tileSet, (int)entityHandle);
+        }
+
+        void DrawMeshComponent(Scene &scene, entt::entity entityHandle, MeshComponent &mesh)
+        {
+            NormalizeMeshComponentMaterialSlots(mesh);
+            const glm::mat4 worldTransform =
+                    scene.GetEntityWorldTransformMatrix({entityHandle, &scene});
+            if (mesh.Source == MeshComponent::MeshSource::Asset && mesh.MeshAssetHandle != 0)
+            {
+                auto assetManager = ResourceSystem::GetAssetManager();
+                if (!assetManager)
+                    return;
+                Ref<Asset> meshBase = assetManager->GetAsset(mesh.MeshAssetHandle);
+                if (!meshBase || meshBase->GetType() != AssetType::Mesh)
+                    return;
+                Ref<MeshAsset> meshAsset = std::static_pointer_cast<MeshAsset>(meshBase);
+                Renderer3D::DrawMeshAsset(meshAsset, mesh.MaterialAssetHandles, worldTransform,
+                                          (int)entityHandle);
+                return;
+            }
+
+            DrawBuiltinMesh(mesh, worldTransform, (int)entityHandle);
+        }
+
         void DrawMeshComponents(Scene &scene)
         {
             auto meshView = scene.Registry().view<TransformComponent, MeshComponent>();
-            meshView.each(
-                    [&](entt::entity entityHandle, TransformComponent &, MeshComponent &mesh)
-                    {
-                        NormalizeMeshComponentMaterialSlots(mesh);
-                        const glm::mat4 worldTransform =
-                                scene.GetEntityWorldTransformMatrix({entityHandle, &scene});
-                        if (mesh.Source == MeshComponent::MeshSource::Asset && mesh.MeshAssetHandle != 0)
-                        {
-                            auto assetManager = ResourceSystem::GetAssetManager();
-                            if (!assetManager)
-                                return;
-                            Ref<Asset> meshBase = assetManager->GetAsset(mesh.MeshAssetHandle);
-                            if (!meshBase || meshBase->GetType() != AssetType::Mesh)
-                                return;
-                            Ref<MeshAsset> meshAsset = std::static_pointer_cast<MeshAsset>(meshBase);
-                            Renderer3D::DrawMeshAsset(meshAsset, mesh.MaterialAssetHandles, worldTransform,
-                                                      (int)entityHandle);
-                            return;
-                        }
-
-                        DrawBuiltinMesh(mesh, worldTransform, (int)entityHandle);
-                    });
+            meshView.each([&](entt::entity entityHandle, TransformComponent &, MeshComponent &mesh)
+            {
+                DrawMeshComponent(scene, entityHandle, mesh);
+            });
         }
 
         void RenderDirectionalShadowPass(Scene &scene, SceneLightingParameters &lightingParameters,
@@ -657,6 +684,47 @@ namespace Himii
         return true;
     }
 
+    void SceneRenderer::RenderSelectionMask(Scene &scene, EditorCamera &camera, const std::vector<Entity> &selection)
+    {
+        const auto assets = ResourceSystem::IsBound() ? ResourceSystem::GetAssetManager() : nullptr;
+        bool drawingMeshes = false;
+        RenderCommand::SetDepthTest(true);
+        Renderer2D::BeginScene(camera);
+        for (Entity entity : selection)
+        {
+            if (!entity || !entity.HasComponent<TransformComponent>())
+                continue;
+            drawingMeshes |= entity.HasComponent<MeshComponent>();
+            const auto handle = static_cast<entt::entity>(entity);
+            if (assets && entity.HasComponent<SpriteRendererComponent>())
+            {
+                auto &sprite = entity.GetComponent<SpriteRendererComponent>();
+                const auto resolved = ResolveSpriteRendererDrawable(entity, sprite, assets.get());
+                Renderer2D::DrawSprite(scene.GetEntityWorldTransformMatrix(entity), sprite, resolved,
+                                       static_cast<int>(handle));
+            }
+            if (entity.HasComponent<TilemapComponent>())
+                DrawTilemapComponent(scene, handle, entity.GetComponent<TilemapComponent>(), assets.get());
+            if (entity.HasComponent<CircleRendererComponent>())
+            {
+                const auto &circle = entity.GetComponent<CircleRendererComponent>();
+                Renderer2D::DrawCircle(scene.GetEntityWorldTransformMatrix(entity), circle.Color,
+                                       circle.Thickness, circle.Fade, static_cast<int>(handle));
+            }
+        }
+        Renderer2D::EndScene();
+
+        if (!drawingMeshes)
+            return;
+        Renderer3D::BeginScene(camera);
+        for (Entity entity : selection)
+        {
+            if (entity && entity.HasComponent<TransformComponent>() && entity.HasComponent<MeshComponent>())
+                DrawMeshComponent(scene, static_cast<entt::entity>(entity), entity.GetComponent<MeshComponent>());
+        }
+        Renderer3D::EndScene();
+    }
+
     void SceneRenderer::RenderWorld(Scene &scene, EditorCamera &camera)
     {
         Renderer2D::BeginScene(camera);
@@ -672,24 +740,7 @@ namespace Himii
             auto view = scene.m_Registry.view<TransformComponent, TilemapComponent>();
             view.each([&](entt::entity entityHandle, TransformComponent &, TilemapComponent &tilemap)
                       {
-                          if (!assetManager || tilemap.TileMapHandle == 0)
-                              return;
-
-                          auto mapAsset = ResourceSystem::GetAsset(tilemap.TileMapHandle);
-                          if (!mapAsset)
-                              return;
-                          auto mapData = std::static_pointer_cast<TileMapData>(mapAsset);
-
-                          Ref<TileSet> tileSet = nullptr;
-                          if (mapData->GetTileSetHandle() != 0)
-                          {
-                              auto tileSetAsset = ResourceSystem::GetAsset(mapData->GetTileSetHandle());
-                              if (tileSetAsset)
-                                  tileSet = std::static_pointer_cast<TileSet>(tileSetAsset);
-                          }
-
-                          Renderer2D::DrawTilemap(scene.GetEntityWorldTransformMatrix({entityHandle, &scene}),
-                                                  mapData, tileSet, (int)entityHandle);
+                          DrawTilemapComponent(scene, entityHandle, tilemap, assetManager.get());
                       });
         }
 

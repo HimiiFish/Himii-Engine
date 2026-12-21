@@ -506,18 +506,49 @@ namespace Himii
 
         m_Framebuffer->Unbind();
 
-        m_SceneDisplayFramebuffer->Bind();
-        std::vector<uint32_t> selection;
-        if (m_SceneState == SceneState::Edit)
+        Ref<Framebuffer> selectionMask;
+        uint32_t activeIdentifier = 0;
+        if (m_SceneState == SceneState::Edit && m_SceneViewportVisible)
         {
-            for (Entity entity : m_SceneHierarchyPanel.GetSelectedEntities())
-                selection.push_back(static_cast<uint32_t>(entity));
+            auto selection = m_SceneHierarchyPanel.GetSelectedEntities();
+            if (!selection.empty())
+                activeIdentifier = static_cast<uint32_t>(selection.back());
+            selection.erase(std::remove_if(selection.begin(), selection.end(), [](Entity entity)
+            {
+                return !entity.HasComponent<TransformComponent>()
+                        || (!entity.HasComponent<MeshComponent>() && !entity.HasComponent<SpriteRendererComponent>()
+                            && !entity.HasComponent<CircleRendererComponent>() && !entity.HasComponent<TilemapComponent>());
+            }), selection.end());
+            if (!selection.empty())
+            {
+                const auto &source = m_Framebuffer->GetSpecification();
+                if (!m_SelectionMask)
+                {
+                    FramebufferSpecification specification{source.Width, source.Height};
+                    specification.Attachments = {FramebufferFormat::RGBA8, FramebufferFormat::RED_INTEGER,
+                                                 FramebufferFormat::Depth};
+                    m_SelectionMask = Framebuffer::Create(specification);
+                }
+                else if (m_SelectionMask->GetSpecification().Width != source.Width
+                         || m_SelectionMask->GetSpecification().Height != source.Height)
+                    m_SelectionMask->Resize(source.Width, source.Height);
+
+                // 独立深度只处理选中物体之间的遮挡，场景拾取图仍保留最前方实体。
+                selectionMask = m_SelectionMask;
+                selectionMask->Bind();
+                RenderCommand::SetDepthMask(true);
+                RenderCommand::ClearDepth();
+                selectionMask->ClearAttachment(1, -1);
+                SceneRenderer::RenderSelectionMask(*m_EditorScene, m_EditorCamera, selection);
+                selectionMask->Unbind();
+            }
         }
+        m_SceneDisplayFramebuffer->Bind();
         SceneColorResolvePass::Resolve(
                 m_Framebuffer, ResolvePrimaryCameraExposure(),
                 SceneColorResolvePass::SelectEncoding(
                         Project::GetActive() && Project::GetConfig().Is2D,
-                        m_EditorCamera.IsOrthographicProjection()), selection);
+                        m_EditorCamera.IsOrthographicProjection()), selectionMask, activeIdentifier);
         RenderCommand::ClearDepth();
         // 相机/画布调试边界始终在 LDR 上绘制；屏幕 UI 元素由开关控制。
         m_ActiveScene->RenderUIInEditor(m_EditorCamera, m_ShowSceneUserInterface);
