@@ -29,12 +29,12 @@ cmake_policy(SET CMP0072 NEW)
 set(OpenGL_GL_PREFERENCE GLVND)
 
 # 源文件为src目录下的所有.cpp文件
-file(GLOB_RECURSE SOURCES "src/*.cpp")
+file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "src/*.cpp")
 
 # 头文件为src目录下的所有.h文件
 file(GLOB_RECURSE HEADERS "src/*.h")
 
-# Vendored single-file mesh importers (excluded from GitHub language stats via Engine/vender/**).
+# Vendored single-file mesh importers (excluded from GitHub language stats via Engine/vender/**)
 set(UFBX_DIR "${CMAKE_CURRENT_SOURCE_DIR}/vender/ufbx")
 set(CGLTF_DIR "${CMAKE_CURRENT_SOURCE_DIR}/vender/cgltf")
 list(APPEND SOURCES "${UFBX_DIR}/ufbx.c")

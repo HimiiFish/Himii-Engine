@@ -33,6 +33,10 @@ namespace Himii
             if (!editorNode)
                 return;
 
+            ShowGrid = editorNode["ShowGrid"].as<bool>(true);
+            ShowPhysicsColliders = editorNode["ShowPhysicsColliders"].as<bool>(false);
+            ShowSceneUserInterface = editorNode["ShowSceneUserInterface"].as<bool>(true);
+
             if (editorNode["DefaultScriptIDE"])
                 DefaultScriptIDE.Type = ScriptIDETypeFromString(editorNode["DefaultScriptIDE"].as<std::string>());
 
@@ -41,6 +45,20 @@ namespace Himii
 
             if (editorNode["CustomScriptIDEArguments"])
                 DefaultScriptIDE.CustomArguments = editorNode["CustomScriptIDEArguments"].as<std::string>();
+
+            ProjectEditors.clear();
+            const auto editors = editorNode["ProjectEditors"];
+            if (editors && editors.IsMap())
+                for (const auto& entry : editors)
+                {
+                    if (!entry.first.IsScalar() || !entry.second.IsMap())
+                        continue;
+                    ScriptIDEConfig selection;
+                    selection.Type = ScriptIDETypeFromString(entry.second["Type"].as<std::string>("Automatic"));
+                    selection.CustomExecutable = entry.second["Executable"].as<std::string>("");
+                    selection.CustomArguments = entry.second["Arguments"].as<std::string>(selection.CustomArguments);
+                    ProjectEditors[entry.first.as<std::string>()] = selection;
+                }
 
             ProjectViews.clear();
             const auto views = editorNode["ProjectViews"];
@@ -70,16 +88,28 @@ namespace Himii
         }
     }
 
-    void EditorSettings::Save() const
+    bool EditorSettings::Save() const
     {
         YAML::Emitter out;
         out << YAML::BeginMap;
         out << YAML::Key << "Editor" << YAML::Value;
         {
             out << YAML::BeginMap;
+            out << YAML::Key << "ShowGrid" << YAML::Value << ShowGrid;
+            out << YAML::Key << "ShowPhysicsColliders" << YAML::Value << ShowPhysicsColliders;
+            out << YAML::Key << "ShowSceneUserInterface" << YAML::Value << ShowSceneUserInterface;
             out << YAML::Key << "DefaultScriptIDE" << YAML::Value << ScriptIDETypeToString(DefaultScriptIDE.Type);
             out << YAML::Key << "CustomScriptIDEPath" << YAML::Value << DefaultScriptIDE.CustomExecutable;
             out << YAML::Key << "CustomScriptIDEArguments" << YAML::Value << DefaultScriptIDE.CustomArguments;
+            out << YAML::Key << "ProjectEditors" << YAML::Value << YAML::BeginMap;
+            for (const auto& [directory, selection] : ProjectEditors)
+            {
+                out << YAML::Key << directory << YAML::Value << YAML::BeginMap
+                    << YAML::Key << "Type" << YAML::Value << ScriptIDETypeToString(selection.Type)
+                    << YAML::Key << "Executable" << YAML::Value << selection.CustomExecutable
+                    << YAML::Key << "Arguments" << YAML::Value << selection.CustomArguments << YAML::EndMap;
+            }
+            out << YAML::EndMap;
             out << YAML::Key << "ProjectViews" << YAML::Value << YAML::BeginMap;
             for (const auto &[path, view] : ProjectViews)
             {
@@ -93,7 +123,10 @@ namespace Himii
         out << YAML::EndMap;
 
         std::ofstream fout(GetSettingsPath());
-        if (!(fout << out.c_str()))
+        fout << out.c_str();
+        fout.close();
+        if (!fout)
             HIMII_CORE_ERROR("Could not save editor settings to {0}", GetSettingsPath().string());
+        return !fout.fail();
     }
 }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Linq;
@@ -37,23 +38,14 @@ namespace HimiiEngine
         private static GameAssemblyLoadContext? _currentContext;
 
         [UnmanagedCallersOnly]
-        public static void LoadGameAssembly(IntPtr assemblyPathPtr)
+        public static int LoadGameAssembly(IntPtr assemblyPathPtr)
         {
             string assemblyPath = Marshal.PtrToStringUTF8(assemblyPathPtr) ?? "";
             Console.WriteLine($"[C#] Loading Assembly: {assemblyPath}");
 
+            var candidate = new GameAssemblyLoadContext();
             try
             {
-                if (_currentContext != null)
-                {
-                    _entityClasses.Clear();
-                    _currentContext.Unload();
-                    _currentContext = null;
-                    GC.Collect();
-                    GC.WaitForPendingFinalizers();
-                }
-
-                _currentContext = new GameAssemblyLoadContext();
 
                 string pdbPath = Path.ChangeExtension(assemblyPath, ".pdb");
                 bool pdbExists = File.Exists(pdbPath);
@@ -66,41 +58,75 @@ namespace HimiiEngine
                         using (var pdbStream = new FileStream(pdbPath, FileMode.Open, FileAccess.Read, FileShare.Read))
                         {
                             Console.WriteLine($"[C#] Loading PDB: {pdbPath}");
-                            gameAssembly = _currentContext.LoadFromStream(stream, pdbStream);
+                            gameAssembly = candidate.LoadFromStream(stream, pdbStream);
                         }
                     }
                     else
                     {
-                        gameAssembly = _currentContext.LoadFromStream(stream);
+                        gameAssembly = candidate.LoadFromStream(stream);
                     }
 
-                    LoadAssemblyClasses(gameAssembly);
+                    // 加载和反射均成功后再替换，失败时现有类型和上下文仍可使用。
+                    var classes = LoadAssemblyClasses(gameAssembly);
+                    var previous = _currentContext;
+                    _currentContext = candidate;
+                    _entityClasses = classes;
+                    previous?.Unload();
+                    return 1;
                 }
             }
             catch (Exception e)
             {
                 Console.WriteLine($"[C#] Error loading assembly: {e.Message}");
                 Console.WriteLine(e.StackTrace);
+                if (_currentContext != candidate)
+                    candidate.Unload();
+                return _currentContext == candidate ? 1 : 0;
             }
         }
 
-        private static void LoadAssemblyClasses(Assembly assembly)
+        internal static Type? FindEntityClass(string name) => _entityClasses.GetValueOrDefault(name);
+
+        private static Dictionary<string, Type> LoadAssemblyClasses(Assembly assembly)
         {
-            _entityClasses.Clear();
+            var classes = new Dictionary<string, Type>();
 
             foreach (var type in assembly.GetTypes())
             {
-                if (type.IsAbstract || type.IsInterface)
+                if (type.IsAbstract || type.IsInterface || type.ContainsGenericParameters || type.GetConstructor(Type.EmptyTypes) == null)
                     continue;
 
                 if (type.IsSubclassOf(typeof(Entity)))
                 {
                     string fullName = type.FullName ?? type.Name;
-                    _entityClasses[fullName] = type;
-                    if (type.Name != fullName)
-                        _entityClasses[type.Name] = type;
+                    classes[fullName] = type;
+
                     Console.WriteLine($"[C#] Registered Entity Class: {fullName}");
                 }
+            }
+            // 仅为唯一的短名称建立别名，避免同名脚本依赖程序集中的遍历顺序。
+            foreach (var group in classes.Values.GroupBy(type => type.Name).ToArray())
+                if (group.Count() == 1)
+                    classes.TryAdd(group.Key, group.Single());
+            return classes;
+        }
+
+        [UnmanagedCallersOnly]
+        public static int GetEntityClassNames(IntPtr destination, int capacity)
+        {
+            try
+            {
+                var names = _entityClasses.Values.Select(type => type.FullName ?? type.Name)
+                    .Distinct().OrderBy(name => name, StringComparer.Ordinal);
+                var bytes = Encoding.UTF8.GetBytes(string.Join("\n", names));
+                if (destination != IntPtr.Zero && capacity >= bytes.Length)
+                    Marshal.Copy(bytes, 0, destination, bytes.Length);
+                return bytes.Length;
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine($"Could not enumerate entity classes: {exception.Message}");
+                return 0;
             }
         }
 

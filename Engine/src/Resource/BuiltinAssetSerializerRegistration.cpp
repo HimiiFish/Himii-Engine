@@ -1,6 +1,7 @@
 #include "Hepch.h"
 #include "Resource/AssetSerializerRegistry.h"
 #include "Resource/IAssetSerializer.h"
+#include "Module/UserInterface/UserInterfaceAsset.h"
 
 #include "Module/Animation/SpriteAnimationSerializer.h"
 #include "Module/Audio/SoundAsset.h"
@@ -98,6 +99,10 @@ namespace Himii
     void RegisterBuiltinAssetSerializers()
     {
         AssetSerializerRegistry::Clear();
+        AssetSerializerRegistry::RegisterExtension(UserInterfaceAsset::Extension, AssetType::UserInterface);
+        AssetSerializerRegistry::Register(
+                CreateScope<FunctionAssetSerializer<UserInterfaceAsset, AssetType::UserInterface>>(
+                        &UserInterfaceAsset::Load));
 
         AssetSerializerRegistry::RegisterExtension(".png", AssetType::Texture2D);
         AssetSerializerRegistry::RegisterExtension(".jpg", AssetType::Texture2D);

@@ -1,5 +1,6 @@
 #include "Hepch.h"
 #include "ContentBrowserPanel.h"
+#include "Module/UserInterface/UserInterfaceAsset.h"
 #include "panel/SceneHierarchyPanel.h"
 #include "EditorExternalFileDrop.h"
 #include "Project/Project.h"
@@ -12,6 +13,7 @@
 #include "Module/Render/Shader/ShaderAsset.h"
 #include "Module/Render/Shader/ShaderAssetSerializer.h"
 #include "Module/Script/ScriptIDELauncher.h"
+#include "ScriptSource.h"
 #include "panel/MaterialThumbnailUtility.h"
 #include "Module/Render/Mesh/MeshAssetSerializer.h"
 #include "Module/Render/Mesh/StaticMeshImporter.h"
@@ -206,6 +208,7 @@ namespace Himii
             {"All types", AssetType::None, IM_COL32(145, 150, 158, 255)},
             {"Texture", AssetType::Texture2D, IM_COL32(97, 159, 211, 255)},
             {"Material", AssetType::Material, IM_COL32(110, 184, 134, 255)},
+            {"User Interface", AssetType::UserInterface, IM_COL32(95, 175, 192, 255)},
             {"Prefab", AssetType::Prefab, IM_COL32(175, 142, 211, 255)},
             {"Animation", AssetType::SpriteAnimation, IM_COL32(226, 151, 93, 255)},
             {"Audio", AssetType::SoundAsset, IM_COL32(219, 192, 102, 255)},
@@ -460,10 +463,30 @@ namespace Himii
             destination += source.extension();
         if (source == destination)
             return;
+        ScriptSource::RenamePlan plan;
+        if (source.extension() == ".cs" && !std::filesystem::is_directory(source)
+            && !ScriptSource::PrepareRename(source, name, plan, m_OperationError))
+            return;
         auto manager = ResourceSystem::GetAssetManager();
         if (!manager || !manager->RenameAsset(source.lexically_relative(m_BaseDirectory),
                                              destination.lexically_relative(m_BaseDirectory), m_OperationError))
             return;
+
+        if (!plan.Updated.empty())
+        {
+            if (!ScriptSource::CommitRename(source, destination, plan))
+            {
+                std::string rollback;
+                if (manager->RenameAsset(destination.lexically_relative(m_BaseDirectory),
+                                         source.lexically_relative(m_BaseDirectory), rollback))
+                    m_OperationError = "Could not update the class. The original script was restored.";
+                else
+                    m_OperationError = "Could not update the class or restore the filename. " + rollback;
+                return;
+            }
+            if (m_OnScriptRenamed)
+                m_OnScriptRenamed(plan.OldClass, plan.NewClass);
+        }
 
         auto remap = [&](std::filesystem::path& path)
         {
@@ -546,11 +569,15 @@ namespace Himii
             m_AnimationEditorRequest = path;
         else if (extension == ".himii")
             RequestOpenScene(relative);
+        else if (extension == ".cs")
+            ScriptIDELauncher::OpenScript(Project::GetProjectDirectory(), Project::GetConfig().Name, path);
         else if (extension == ".hshader")
             OpenShaderAssetInIde(path);
         else if (auto manager = ResourceSystem::GetAssetManager())
         {
-            if (IsImageFileExtension(path))
+            if (extension == UserInterfaceAsset::Extension)
+                m_UserInterfaceRequest = manager->ImportAsset(relative);
+            else if (IsImageFileExtension(path))
                 m_TextureInspectorRequest = manager->ImportAsset(relative);
             else if (extension == ".hmaterial")
                 m_MaterialEditorRequest = manager->ImportAsset(relative);
@@ -564,6 +591,22 @@ namespace Himii
         if (directory)
         {
             DrawAspectFitThumbnail(m_DirectoryIcon, origin, size);
+            return;
+        }
+        if (type == AssetType::UserInterface)
+        {
+            auto* drawing = ImGui::GetWindowDrawList();
+            const auto point = [=](float horizontal, float vertical)
+            {
+                return ImVec2(left + size * horizontal, top + size * vertical);
+            };
+            const auto color = IM_COL32(129, 196, 210, 255);
+            const float line = std::max(1.0f, size * 0.035f);
+            drawing->AddRect(point(0.08f, 0.16f), point(0.92f, 0.84f), color, line, 0, line);
+            drawing->AddLine(point(0.08f, 0.32f), point(0.92f, 0.32f), color, line);
+            drawing->AddRectFilled(point(0.17f, 0.42f), point(0.39f, 0.74f), color, line * 0.5f);
+            drawing->AddLine(point(0.48f, 0.46f), point(0.82f, 0.46f), color, line);
+            drawing->AddLine(point(0.48f, 0.59f), point(0.72f, 0.59f), color, line);
             return;
         }
 
@@ -811,6 +854,8 @@ namespace Himii
                 FinishRename();
             else if (ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsItemDeactivated())
                 m_RenamePath.clear();
+            if (path.extension() == ".cs" && ImGui::IsItemActive())
+                ImGui::SetTooltip("Renames the matching class and current scene bindings.\nUse IDE Rename for other references.");
             ImGui::SetCursorScreenPos(after);
             ImGui::Dummy(ImVec2(0, 0));
             ImGui::PopID();
@@ -843,8 +888,21 @@ namespace Himii
         }
         if (ImGui::BeginDragDropSource())
         {
-            const auto itemPath = relative.wstring();
-            ImGui::SetDragDropPayload("CONTENT_BROWSER_ITEM", itemPath.c_str(), (itemPath.size() + 1) * sizeof(wchar_t));
+            if (Lowercase(relative.extension().u8string()) == UserInterfaceAsset::Extension)
+            {
+                const auto handle = Project::GetAssetManager()->ImportAsset(relative);
+                ImGui::SetDragDropPayload("HIMII_UI_ASSET", &handle, sizeof(handle));
+            }
+            else if (relative.extension() == ".cs")
+            {
+                const auto itemPath = relative.generic_u8string();
+                ImGui::SetDragDropPayload(ScriptSource::DragPayload, itemPath.c_str(), itemPath.size() + 1);
+            }
+            else
+            {
+                const auto itemPath = relative.wstring();
+                ImGui::SetDragDropPayload("CONTENT_BROWSER_ITEM", itemPath.c_str(), (itemPath.size() + 1) * sizeof(wchar_t));
+            }
             ImGui::TextUnformatted(name.c_str());
             ImGui::EndDragDropSource();
         }
@@ -980,7 +1038,7 @@ namespace Himii
 
     void ContentBrowserPanel::OnImGuiRender()
     {
-        if (!m_PendingReveal.empty())
+        if (!m_PendingReveal.empty() || (m_OpenCreationModal && m_OnScriptCreated))
             ImGui::SetNextWindowFocus();
         const bool visible = ImGui::Begin("Content Browser");
         m_HasFocus = visible && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
@@ -1132,6 +1190,19 @@ namespace Himii
         if (ImGui::MenuItem("Scene"))
             BeginCreation(CreationType::Scene, targetDirectory, "New Scene");
 
+        if (ImGui::BeginMenu("User Interface"))
+        {
+            if (ImGui::MenuItem("UI Screen"))
+                BeginCreation(CreationType::Screen, targetDirectory, "New Screen");
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+                ImGui::SetTooltip("Design a full interface such as a main menu or HUD. The root is a Canvas.");
+            if (ImGui::MenuItem("UI Widget"))
+                BeginCreation(CreationType::Widget, targetDirectory, "New Widget");
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+                ImGui::SetTooltip("Design a single element such as a health bar or item slot. Set its size on the root Rect Transform.");
+            ImGui::EndMenu();
+        }
+
         if (ImGui::BeginMenu("Rendering"))
         {
             if (ImGui::MenuItem("Shader"))
@@ -1163,10 +1234,18 @@ namespace Himii
             ImGui::EndMenu();
     }
 
+    void ContentBrowserPanel::RequestScriptCreation(std::function<void(const std::string&)> onCreated)
+    {
+        const auto target = IsPathInsideAssetsDirectory(m_CurrentDirectory) ? m_CurrentDirectory : Project::GetAssetDirectory();
+        BeginCreation(CreationType::CSharpScript, target, "NewScript");
+        m_OnScriptCreated = std::move(onCreated);
+    }
+
     void ContentBrowserPanel::BeginCreation(CreationType creationType,
                                             const std::filesystem::path &targetDirectory,
                                             const char *defaultName)
     {
+        m_OnScriptCreated = {};
         m_PendingCreationType = creationType;
         m_CreationTargetDirectory = targetDirectory;
         m_CreationNameBuffer.fill('\0');
@@ -1191,7 +1270,25 @@ namespace Himii
         if (!ImGui::BeginPopupModal("Create Asset", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
             return;
 
+        if (m_PendingCreationType == CreationType::CSharpScript)
+        {
+            ImGui::TextUnformatted(m_OnScriptCreated ? "Create and attach C# script" : "Create C# script");
+            ImGui::TextDisabled("%s", m_CreationTargetDirectory.u8string().c_str());
+            if (ImGui::Button("Choose Folder"))
+            {
+                const auto chosen = std::filesystem::u8path(FileDialog::OpenFolder(m_CreationTargetDirectory.u8string().c_str()));
+                if (!chosen.empty() && IsPathInsideAssetsDirectory(chosen))
+                {
+                    m_CreationTargetDirectory = chosen;
+                    m_CreationErrorMessage.clear();
+                }
+                else if (!chosen.empty())
+                    m_CreationErrorMessage = "Choose a folder inside the project's asset directory.";
+            }
+        }
         ImGui::TextUnformatted("Name");
+        if (ImGui::IsWindowAppearing())
+            ImGui::SetKeyboardFocusHere();
         ImGui::SetNextItemWidth(320.0f);
         const bool submittedByKeyboard = ImGui::InputText(
                 "##CreationName", m_CreationNameBuffer.data(), m_CreationNameBuffer.size(),
@@ -1218,6 +1315,7 @@ namespace Himii
         if (ImGui::Button("Cancel"))
         {
             m_PendingCreationType = CreationType::None;
+            m_OnScriptCreated = {};
             m_CreationErrorMessage.clear();
             ImGui::CloseCurrentPopup();
         }
@@ -1273,43 +1371,6 @@ namespace Himii
             return false;
         }
 
-        if (m_PendingCreationType == CreationType::CSharpScript && m_RenamePath.empty())
-        {
-            const auto validIdentifierStart = [](unsigned char character)
-            {
-                return std::isalpha(character) || character == '_';
-            };
-            const auto validIdentifierCharacter = [](unsigned char character)
-            {
-                return std::isalnum(character) || character == '_';
-            };
-            if (!validIdentifierStart(static_cast<unsigned char>(name.front()))
-                || !std::all_of(name.begin() + 1, name.end(), validIdentifierCharacter))
-            {
-                errorMessage = "C# class names may contain only letters, digits, and underscores, "
-                               "and cannot start with a digit.";
-                return false;
-            }
-
-            static const std::unordered_set<std::string> cSharpKeywords = {
-                    "abstract", "as", "base", "bool", "break", "byte", "case", "catch",
-                    "char", "checked", "class", "const", "continue", "decimal", "default",
-                    "delegate", "do", "double", "else", "enum", "event", "explicit", "extern",
-                    "false", "finally", "fixed", "float", "for", "foreach", "goto", "if",
-                    "implicit", "in", "int", "interface", "internal", "is", "lock", "long",
-                    "namespace", "new", "null", "object", "operator", "out", "override",
-                    "params", "private", "protected", "public", "readonly", "ref", "return",
-                    "sbyte", "sealed", "short", "sizeof", "stackalloc", "static", "string",
-                    "struct", "switch", "this", "throw", "true", "try", "typeof", "uint",
-                    "ulong", "unchecked", "unsafe", "ushort", "using", "virtual", "void",
-                    "volatile", "while"};
-            if (cSharpKeywords.find(name) != cSharpKeywords.end())
-            {
-                errorMessage = "This name is a reserved C# keyword.";
-                return false;
-            }
-        }
-
         return true;
     }
 
@@ -1351,7 +1412,21 @@ namespace Himii
                 expectedItemPath = m_CreationTargetDirectory / itemName;
                 break;
             case CreationType::CSharpScript:
+                if (!ScriptSource::ValidName(itemName))
+                {
+                    m_CreationErrorMessage = "Use a C# class name with letters, digits or underscores. Start with a letter or underscore.";
+                    return false;
+                }
+                if (ScriptEngine::EntityClassExists(itemName) || !ScriptSource::FileForClass(itemName).empty())
+                {
+                    m_CreationErrorMessage = "A script with this class name already exists.";
+                    return false;
+                }
                 expectedItemPath = m_CreationTargetDirectory / (itemName + ".cs");
+                break;
+            case CreationType::Screen:
+            case CreationType::Widget:
+                expectedItemPath = m_CreationTargetDirectory / std::filesystem::u8path(itemName + UserInterfaceAsset::Extension);
                 break;
             case CreationType::Scene:
                 expectedItemPath = m_CreationTargetDirectory / (itemName + ".himii");
@@ -1402,6 +1477,23 @@ namespace Himii
             case CreationType::CSharpScript:
                 created = CreateCSharpScript(m_CreationTargetDirectory, itemName);
                 break;
+            case CreationType::Screen:
+            case CreationType::Widget:
+            {
+                auto manager = ResourceSystem::GetAssetManager();
+                const auto kind = m_PendingCreationType == CreationType::Screen
+                                      ? UserInterfaceKind::Screen : UserInterfaceKind::Widget;
+                if (manager && UserInterfaceAsset::Create(kind, itemName)->Save(expectedItemPath))
+                {
+                    const auto handle = manager->ImportAsset(expectedItemPath.lexically_relative(m_BaseDirectory));
+                    created = static_cast<uint64_t>(handle) != 0;
+                    if (created)
+                        manager->SerializeAssetRegistry();
+                    if (!created)
+                        m_CreationErrorMessage = "UI file created, but registration failed. See Console.";
+                }
+                break;
+            }
             case CreationType::Scene:
                 created = CreateSceneAsset(m_CreationTargetDirectory, itemName);
                 break;
@@ -1441,8 +1533,18 @@ namespace Himii
         m_SelectionAnchor = expectedItemPath;
         m_ScrollToSelectedItem = true;
         m_PendingCreationShaderHandle = 0;
-        if (m_PendingCreationType == CreationType::CSharpScript && m_OnScriptChanged)
-            m_OnScriptChanged();
+        if (m_PendingCreationType == CreationType::CSharpScript)
+        {
+            if (m_OnScriptCreated)
+            {
+                auto attach = std::move(m_OnScriptCreated);
+                m_OnScriptCreated = {};
+                attach(itemName);
+            }
+            if (m_OnScriptChanged)
+                m_OnScriptChanged();
+            ScriptIDELauncher::OpenScript(Project::GetProjectDirectory(), Project::GetConfig().Name, expectedItemPath);
+        }
         return true;
     }
 
@@ -1712,18 +1814,11 @@ namespace Himii
         file << "using HimiiEngine;\n\n";
         file << "public class " << className << " : Entity\n";
         file << "{\n";
-        file << "    [SerializeField]\n";
-        file << "    private float moveSpeed = 1.0f;\n\n";
-        file << "\tpublic override void OnCreate()\n";
-        file << "\t{\n";
-        file << "\t}\n\n";
-        file << "\tpublic override void OnUpdate(float timestep)\n";
-        file << "\t{\n";
-        file << "\t}\n";
+        file << "    public override void OnCreate()\n    {\n    }\n\n";
+        file << "    public override void OnUpdate(float timestep)\n    {\n    }\n";
         file << "}\n";
         file.close();
-
-        return true;
+        return !file.fail();
     }
 
     bool ContentBrowserPanel::CreateSceneAsset(const std::filesystem::path &directory,

@@ -329,7 +329,35 @@ namespace Himii
             if (!m_Output.empty())
             {
                 ImGui::SeparatorText("Latest Script Compilation");
-                ImGui::TextUnformatted(m_Output.c_str());
+                ImGuiListClipper clipper;
+                clipper.Begin(static_cast<int>(m_OutputLines.size()), ImGui::GetTextLineHeightWithSpacing());
+                while (clipper.Step())
+                {
+                    for (int index = clipper.DisplayStart; index < clipper.DisplayEnd; ++index)
+                    {
+                        const size_t start = m_OutputLines[index];
+                        const size_t end = index + 1 < static_cast<int>(m_OutputLines.size())
+                                ? m_OutputLines[index + 1] - 1 : m_Output.size();
+                        auto line = std::string_view(m_Output).substr(start, end - start);
+                        if (!line.empty() && line.back() == '\r')
+                            line.remove_suffix(1);
+                        if (line.empty())
+                            ImGui::Dummy(ImVec2(0, ImGui::GetTextLineHeight()));
+                        else
+                            ImGui::TextUnformatted(line.data(), line.data() + line.size());
+                        if (ImGui::IsItemHovered())
+                        {
+                            std::string path;
+                            int number = 0;
+                            if (ScriptCompiler::ParseLocation(line, path, number))
+                            {
+                                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+                                    OpenLocation(path, number);
+                            }
+                        }
+                    }
+                }
             }
             if (m_ProjectStages.empty() && m_Output.empty())
                 ImGui::TextDisabled("No build output");
@@ -525,7 +553,18 @@ namespace Himii
             ImGui::End();
             return;
         }
-        ScriptCompiler::ReadLatestBuild(m_BuildRevision, m_Output, m_ExitCode);
+        if (ScriptCompiler::ReadLatestBuild(m_BuildRevision, m_Output, m_ExitCode))
+        {
+            m_OutputLines.clear();
+            for (size_t start = 0; start < m_Output.size();)
+            {
+                m_OutputLines.push_back(start);
+                const auto end = m_Output.find('\n', start);
+                if (end == std::string::npos)
+                    break;
+                start = end + 1;
+            }
+        }
         if (ImGui::BeginTabBar("##ConsoleViews"))
         {
             if (ImGui::BeginTabItem("Messages"))

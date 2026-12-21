@@ -6,6 +6,8 @@
 // 使用windows sdk里提供的头文件
 #include <GLFW/glfw3.h>
 #include <commdlg.h>
+#include <sstream>
+#include <mutex>
 #include <shlobj.h>
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
@@ -105,6 +107,237 @@ namespace Himii
             pFileOpen->Release();
         }
         return result;
+    }
+
+    std::filesystem::path FileDialog::OpenProgram()
+    {
+        std::vector<wchar_t> filename(32768);
+        OPENFILENAMEW dialog{};
+        dialog.lStructSize = sizeof(dialog);
+        dialog.hwndOwner = glfwGetWin32Window(static_cast<GLFWwindow*>(Application::Get().GetWindow().GetNativeWindow()));
+        dialog.lpstrFile = filename.data();
+        dialog.nMaxFile = static_cast<DWORD>(filename.size());
+        dialog.lpstrFilter = L"Applications (*.exe)\0*.exe\0";
+        dialog.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+        return GetOpenFileNameW(&dialog) ? std::filesystem::path(filename.data()) : std::filesystem::path{};
+    }
+
+    std::filesystem::path PlatformProcess::FindProgram(const std::filesystem::path& name)
+    {
+        auto check = [](std::filesystem::path path)
+        {
+            if (!path.has_extension())
+                path += L".exe";
+            std::error_code error;
+            return path.is_absolute() && _wcsicmp(path.extension().c_str(), L".exe") == 0
+                   && std::filesystem::is_regular_file(path, error) ? path : std::filesystem::path{};
+        };
+        if (name.empty() || name.has_parent_path())
+            return check(name);
+        const auto* environment = _wgetenv(L"PATH");
+        std::wistringstream directories(environment ? environment : L"");
+        std::wstring directory;
+        while (std::getline(directories, directory, L';'))
+        {
+            if (directory.size() > 1 && directory.front() == L'"' && directory.back() == L'"')
+                directory = directory.substr(1, directory.size() - 2);
+            auto result = check(std::filesystem::path(directory) / name);
+            if (!result.empty())
+                return result;
+        }
+        return {};
+    }
+
+    static std::mutex buildProcessMutex;
+    static bool shuttingDownBuilds = false;
+    static HANDLE buildJob = nullptr;
+
+    static bool RunProgram(const std::filesystem::path& program, const std::vector<std::string>& arguments,
+                           std::string* output, int* buildStatus)
+    {
+        if (program.empty())
+            return false;
+        std::wstring command = L"\"" + program.wstring() + L"\"";
+        for (const auto& argument : arguments)
+        {
+            command += L" \"";
+            size_t slashes = 0;
+            for (wchar_t character : std::filesystem::u8path(argument).wstring())
+            {
+                if (character == L'\\')
+                {
+                    ++slashes;
+                    continue;
+                }
+                command.append(character == L'"' ? slashes * 2 + 1 : slashes, L'\\');
+                command += character;
+                slashes = 0;
+            }
+            command.append(slashes * 2, L'\\');
+            command += L'"';
+        }
+
+        std::unique_lock<std::mutex> lock(buildProcessMutex);
+        if (buildStatus && shuttingDownBuilds)
+            return false;
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process{};
+        HANDLE reader = nullptr, writer = nullptr;
+        if (output)
+        {
+            output->clear();
+            SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+            if (!CreatePipe(&reader, &writer, &security, 0))
+                return false;
+            SetHandleInformation(reader, HANDLE_FLAG_INHERIT, 0);
+            startup.dwFlags = STARTF_USESTDHANDLES;
+            startup.hStdOutput = startup.hStdError = writer;
+        }
+        const bool started = CreateProcessW(program.c_str(), command.data(), nullptr, nullptr,
+                output != nullptr, (output ? CREATE_NO_WINDOW : 0) | (buildStatus ? CREATE_SUSPENDED : 0),
+                nullptr, nullptr, &startup, &process) != FALSE;
+        if (writer)
+            CloseHandle(writer);
+        if (!started)
+        {
+            if (reader)
+                CloseHandle(reader);
+            return false;
+        }
+        if (buildStatus)
+        {
+            buildJob = CreateJobObjectW(nullptr, nullptr);
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if (!buildJob || !SetInformationJobObject(buildJob, JobObjectExtendedLimitInformation, &limits, sizeof(limits))
+                || !AssignProcessToJobObject(buildJob, process.hProcess) || ResumeThread(process.hThread) == DWORD(-1))
+            {
+                TerminateProcess(process.hProcess, 1);
+                *output = "Could not start the script compiler in a Windows job.\n";
+            }
+        }
+        lock.unlock();
+        CloseHandle(process.hThread);
+        DWORD status = 0;
+        if (output)
+        {
+            char buffer[4096];
+            DWORD count = 0;
+            while (ReadFile(reader, buffer, sizeof(buffer), &count, nullptr) && count)
+                output->append(buffer, count);
+            CloseHandle(reader);
+            WaitForSingleObject(process.hProcess, INFINITE);
+            GetExitCodeProcess(process.hProcess, &status);
+        }
+        if (buildStatus)
+        {
+            lock.lock();
+            *buildStatus = static_cast<int>(status);
+            if (buildJob)
+                CloseHandle(buildJob);
+            buildJob = nullptr;
+        }
+        CloseHandle(process.hProcess);
+        return status == 0;
+    }
+
+    bool PlatformProcess::StartProgram(const std::filesystem::path& program,
+                                       const std::vector<std::string>& arguments, std::string* output)
+    {
+        return RunProgram(program, arguments, output, nullptr);
+    }
+
+    int PlatformProcess::RunScriptBuild(const std::vector<std::string>& arguments, std::string& output)
+    {
+        int status = -1;
+        RunProgram(FindProgram("dotnet"), arguments, &output, &status);
+        if (status < 0 && output.empty())
+            output = "Could not start dotnet build. Check the .NET SDK and PATH in External Tools.";
+        return status;
+    }
+
+    void PlatformProcess::ShutdownScriptBuild()
+    {
+        std::lock_guard<std::mutex> lock(buildProcessMutex);
+        shuttingDownBuilds = true;
+        if (buildJob)
+            TerminateJobObject(buildJob, 1);
+    }
+
+    ScriptToolchain PlatformProcess::DetectScriptTools()
+    {
+        ScriptToolchain tools;
+        auto add = [&](ScriptIDEType type, const std::filesystem::path& candidate, const char* source)
+        {
+            const auto path = FindProgram(candidate);
+            if (path.empty())
+                return;
+            for (const auto& editor : tools.Editors)
+            {
+                std::error_code error;
+                if (std::filesystem::equivalent(editor.Executable, path, error))
+                    return;
+            }
+            tools.Editors.push_back({type, path, source});
+        };
+        tools.Dotnet = FindProgram(L"dotnet");
+        add(ScriptIDEType::VisualStudio, L"devenv", "PATH");
+        add(ScriptIDEType::VSCode, L"code", "PATH");
+        add(ScriptIDEType::Rider, L"rider64", "PATH");
+        add(ScriptIDEType::Rider, L"rider", "PATH");
+        auto environment = [](const wchar_t* name)
+        {
+            const auto* value = _wgetenv(name);
+            return std::filesystem::path(value ? value : L"");
+        };
+        const auto installer = environment(L"ProgramFiles(x86)") / L"Microsoft Visual Studio/Installer/vswhere.exe";
+        std::string installations;
+        if (!FindProgram(installer).empty() && StartProgram(installer,
+                {"-products", "*", "-utf8", "-find", "Common7/IDE/devenv.exe"}, &installations))
+        {
+            std::istringstream lines(installations);
+            std::string path;
+            while (std::getline(lines, path))
+            {
+                if (!path.empty() && path.back() == '\r')
+                    path.pop_back();
+                add(ScriptIDEType::VisualStudio, std::filesystem::u8path(path), "Visual Studio Installer");
+            }
+        }
+        const auto local = environment(L"LOCALAPPDATA");
+        const auto programs = environment(L"ProgramFiles");
+        add(ScriptIDEType::VSCode, local / L"Programs/Microsoft VS Code/Code.exe", "User installation");
+        add(ScriptIDEType::VSCode, programs / L"Microsoft VS Code/Code.exe", "System installation");
+        const auto* path = _wgetenv(L"PATH");
+        std::wistringstream paths(path ? path : L"");
+        std::wstring directory;
+        while (std::getline(paths, directory, L';'))
+        {
+            auto folder = std::filesystem::path(directory);
+            std::error_code error;
+            if (folder.is_absolute() && std::filesystem::is_regular_file(folder / L"code.cmd", error))
+                add(ScriptIDEType::VSCode, folder.parent_path() / L"Code.exe", "PATH");
+        }
+        auto scan = [&](const std::filesystem::path& root, const char* source)
+        {
+            if (!root.is_absolute())
+                return;
+            std::error_code error;
+            std::filesystem::recursive_directory_iterator iterator(root,
+                    std::filesystem::directory_options::skip_permission_denied, error), end;
+            for (; !error && iterator != end; iterator.increment(error))
+            {
+                if (iterator.depth() >= 4)
+                    iterator.disable_recursion_pending();
+                if (iterator->path().filename() == L"rider64.exe")
+                    add(ScriptIDEType::Rider, iterator->path(), source);
+            }
+        };
+        scan(local / L"JetBrains/Toolbox/apps/Rider", "Toolbox");
+        scan(local / L"Programs/Rider", "Toolbox");
+        scan(programs / L"JetBrains", "System installation");
+        return tools;
     }
 
     std::filesystem::path PlatformProcess::GetExecutableDirectory()

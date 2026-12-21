@@ -1,26 +1,24 @@
 #pragma once
-
-#include "Module/Script/ScriptIDE.h"
-#include "Project/Physics2DLayerSettings.h"
-#include "Project/SortingLayerSettings.h"
+#include <filesystem>
+#include <string>
+#include <vector>
 
 namespace Himii
 {
     class ProjectSettingsPanel
     {
     public:
-        void OnImGuiRender(bool* pOpen);
-        void Reset() { m_Initialized = false; }
+        /// 修改当前项目配置，保存时使用打开该项目的工程文件路径。
+        void OnImGuiRender(bool* open, const std::filesystem::path& projectFile);
+        /// 切换项目时清除页面状态。
+        void Reset() { m_Page = 0; m_Search[0] = 0; m_Status.clear(); m_Scenes.clear(); m_SearchNames.clear(); }
 
     private:
-        ScriptIDEType m_TempIDEOverride = ScriptIDEType::Inherit;
-        char m_TempCustomPath[512] = "";
-        char m_TempCustomArgs[512] = "";
-        Physics2DLayerSettings m_TempPhysics2DLayers;
-        SortingLayerSettings m_TempSortingLayers;
-        bool m_Initialized = false;
-
-        void SyncFromProject();
-        void ApplyToProject();
+        int m_Page = 0;
+        char m_Search[128]{};
+        std::string m_Status;
+        std::vector<std::filesystem::path> m_Scenes;
+        std::vector<std::string> m_SearchNames;
+        void DrawGeneral();
     };
 }

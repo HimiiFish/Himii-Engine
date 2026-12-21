@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <string_view>
 
 namespace Himii
 {
@@ -19,7 +20,10 @@ namespace Himii
                                  const std::string& configuration = "Debug");
         static void Update();
 
+        /// 工作线程完成后仍保持忙碌，直到主线程取走本次结果。
         static bool IsCompiling();
+        /// 提取编译器输出中的源文件和行号，保留绝对路径或项目相对路径。
+        static bool ParseLocation(std::string_view line, std::string& file, int& number);
         static std::string GetLastLog();
         /// 编译结束时更新批次号。仅在批次变化时复制该批次的完整输出和退出码。
         static bool ReadLatestBuild(uint64_t& revision, std::string& output, int& exitCode);

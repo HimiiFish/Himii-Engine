@@ -168,6 +168,12 @@ namespace Himii
         void *FontAsset_PreloadCharacters;
         void *FontAsset_PreloadTextAsync;
         void *FontAsset_WaitForPendingGenerations;
+        void *Screen_Create;
+        void *Screen_Mounted;
+        void *Screen_Read;
+        void *Screen_Write;
+        void *Screen_Destroy;
+        void *Screen_Find;
     };
 
     class ScriptGlue {

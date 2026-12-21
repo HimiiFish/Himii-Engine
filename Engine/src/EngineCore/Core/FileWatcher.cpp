@@ -16,8 +16,7 @@ namespace Himii
         m_ScanAccumulator = s_ScanInterval;
         m_Initialized = false;
 
-        if (std::filesystem::exists(m_WatchPath))
-            ScanDirectory();
+        ScanDirectory();
     }
 
     void FileWatcher::WatchFile(const std::filesystem::path& filePath, ChangeCallback onChanged, float debounceSeconds)
@@ -33,8 +32,7 @@ namespace Himii
         m_ScanAccumulator = s_ScanInterval;
         m_Initialized = false;
 
-        if (std::filesystem::exists(m_WatchPath))
-            ScanDirectory();
+        ScanDirectory();
     }
 
     void FileWatcher::Clear()
@@ -52,17 +50,6 @@ namespace Himii
     {
         if (m_WatchPath.empty())
             return;
-
-        if (!std::filesystem::exists(m_WatchPath))
-        {
-            if (m_Initialized && !m_FileTimes.empty())
-            {
-                m_FileTimes.clear();
-                m_Dirty = true;
-                m_DebounceTimer = 0.0f;
-            }
-            return;
-        }
 
         m_ScanAccumulator += deltaSeconds;
         if (m_ScanAccumulator >= s_ScanInterval)
@@ -87,53 +74,38 @@ namespace Himii
 
     void FileWatcher::ScanDirectory()
     {
-        bool changed = false;
         std::unordered_map<std::string, std::filesystem::file_time_type> current;
-
-        if (m_WatchSingleFile)
+        std::error_code error;
+        auto record = [&](const std::filesystem::path& path)
         {
-            if (std::filesystem::is_regular_file(m_WatchPath))
+            auto time = std::filesystem::last_write_time(path, error);
+            if (!error)
+                current.emplace(path.u8string(), time);
+        };
+        if (std::filesystem::exists(m_WatchPath, error))
+        {
+            if (m_WatchSingleFile)
+                record(m_WatchPath);
+            else
             {
-                const std::string key = m_WatchPath.string();
-                const auto writeTime = std::filesystem::last_write_time(m_WatchPath);
-                current[key] = writeTime;
-
-                auto iterator = m_FileTimes.find(key);
-                if (iterator == m_FileTimes.end() || iterator->second != writeTime)
-                    changed = true;
+                std::filesystem::recursive_directory_iterator iterator(m_WatchPath, error), end;
+                for (; !error && iterator != end; iterator.increment(error))
+                {
+                    if (iterator->path().extension() != ".cs")
+                        continue;
+                    if (iterator->is_regular_file(error))
+                        record(iterator->path());
+                    if (error)
+                        break;
+                }
             }
         }
-        else
-        {
-            for (auto& entry : std::filesystem::recursive_directory_iterator(m_WatchPath))
-            {
-                if (!entry.is_regular_file())
-                    continue;
-
-                if (entry.path().extension() != ".cs")
-                    continue;
-
-                std::string key = entry.path().string();
-                auto writeTime = entry.last_write_time();
-                current[key] = writeTime;
-
-                auto iterator = m_FileTimes.find(key);
-                if (iterator == m_FileTimes.end() || iterator->second != writeTime)
-                    changed = true;
-            }
-        }
-
-        if (!m_Initialized)
-        {
-            m_FileTimes = std::move(current);
-            m_Initialized = true;
+        // 保存时编辑器可能先写临时文件再替换原文件。遍历中断时保留完整的上一次记录。
+        if (error)
             return;
-        }
-
-        if (m_FileTimes.size() != current.size())
-            changed = true;
-
+        const bool changed = m_Initialized && current != m_FileTimes;
         m_FileTimes = std::move(current);
+        m_Initialized = true;
 
         if (changed)
         {

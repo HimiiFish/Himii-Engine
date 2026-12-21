@@ -1,5 +1,6 @@
 #include "Hepch.h"
 #include "InspectorControls.h"
+#include "ScriptSource.h"
 
 #include "Resource/AssetManager.h"
 #include "Resource/SpriteSheetUtility.h"
@@ -12,6 +13,7 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <limits>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -235,6 +237,206 @@ namespace Himii
         drawing->AddText(ImVec2(start.x, start.y + ImGui::GetStyle().FramePadding.y),
                          ImGui::GetColorU32(hovered ? ImGuiCol_CheckMark : ImGuiCol_Text), text.c_str());
         drawing->PopClipRect();
+    }
+
+    void DrawScriptProperty(const ScriptInspectorField& field, const std::function<void()>& draw)
+    {
+        if (field.Hidden || (currentProperties && !currentProperties->Filter.empty()
+            && !ImStristr(field.Name.c_str(), nullptr, currentProperties->Filter.c_str(), nullptr)))
+            return;
+        if (field.Space > 0)
+            ImGui::Dummy(ImVec2(0, field.Space));
+        if (!field.Header.empty())
+            DrawInspectorSectionHeader(field.Header.c_str());
+        const auto start = ImGui::GetCursorScreenPos();
+        const float width = ImGui::GetContentRegionAvail().x;
+        ImGui::BeginDisabled(field.ReadOnly);
+        draw();
+        ImGui::EndDisabled();
+        if (!field.Tooltip.empty() && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)
+            && ImGui::IsMouseHoveringRect(start, ImVec2(start.x + width, ImGui::GetCursorScreenPos().y)))
+            ImGui::SetTooltip("%s", field.Tooltip.c_str());
+    }
+
+    template<typename Value>
+    static void DrawBoundedNumber(const ScriptInspectorField& field, Value& value)
+    {
+        constexpr bool integer = std::is_same_v<Value, int>;
+        constexpr Value lowest = std::numeric_limits<Value>::lowest();
+        constexpr Value highest = std::numeric_limits<Value>::max();
+        auto bound = [](double number) { return static_cast<Value>(std::clamp(number,
+                static_cast<double>(std::numeric_limits<Value>::lowest()),
+                static_cast<double>(std::numeric_limits<Value>::max()))); };
+        const Value minimum = std::isfinite(field.Minimum)
+                ? bound(integer ? std::ceil(field.Minimum) : field.Minimum) : lowest;
+        const Value maximum = std::isfinite(field.Maximum)
+                ? std::max(minimum, bound(integer ? std::floor(field.Maximum) : field.Maximum)) : highest;
+        const bool slider = std::isfinite(field.Maximum) && minimum < maximum
+                            && minimum >= lowest / 2 && maximum <= highest / 2;
+        const auto type = integer ? ImGuiDataType_S32 : ImGuiDataType_Float;
+        const float speed = integer ? 1.0f : 0.1f;
+        const Value reset = std::clamp(Value{}, minimum, maximum);
+        const Value previous = value;
+        DrawPropertyRowWithLabel(field.Name.c_str(), [&]()
+        {
+            ImGui::SetNextItemWidth(-1);
+            const char* format = NumberFormat("##Value", integer ? "%d" : "%.3f");
+            const bool changed = slider
+                ? ImGui::SliderScalar("##Value", type, &value, &minimum, &maximum, format, ImGuiSliderFlags_AlwaysClamp)
+                : ImGui::DragScalar("##Value", type, &value, speed, &minimum, &maximum, format, ImGuiSliderFlags_AlwaysClamp);
+            if (changed)
+                RecordAssignment();
+        }, nullptr, value != reset, [&]() { value = reset; }, [&](float width)
+        {
+            DrawNumberLabel(field.Name.c_str(), width, value, speed, minimum, maximum);
+        });
+        if (value != previous)
+            value = std::clamp(value, minimum, maximum);
+    }
+
+    void DrawScriptNumberControl(const ScriptInspectorField& field, float& value)
+    {
+        if (std::isfinite(field.Minimum))
+            DrawBoundedNumber(field, value);
+        else
+            DrawFloatControl(field.Name, value);
+    }
+
+    void DrawScriptNumberControl(const ScriptInspectorField& field, int& value)
+    {
+        if (std::isfinite(field.Minimum))
+            DrawBoundedNumber(field, value);
+        else
+            DrawIntControl(field.Name.c_str(), value);
+    }
+
+    void DrawScriptReference(std::string& className, const std::vector<std::string>& classes,
+                             const Ref<Texture2D>& icon, const std::function<void()>& openSource)
+    {
+        SetNextInspectorPropertyKey("Class Name");
+        DrawPropertyRow("Script", [&]()
+        {
+            const float height = ImGui::GetFrameHeight();
+            const float spacing = ImGui::GetStyle().ItemSpacing.x;
+            const bool assigned = !className.empty() && !IsMixed();
+            const float editWidth = ImGui::CalcTextSize("Edit").x + 2 * ImGui::GetStyle().FramePadding.x;
+            if (icon)
+            {
+                DrawEditorTextureImageFull(icon->GetRendererID(), ImVec2(height, height));
+                ImGui::SameLine();
+            }
+            const char* preview = IsMixed() ? "—" : assigned ? className.c_str() : "None";
+            const float width = std::max(30.0f, ImGui::GetContentRegionAvail().x - editWidth - height - 2 * spacing);
+            if (ImGui::Button(preview, ImVec2(width, height)) && !assigned)
+                ImGui::OpenPopup("ChooseClass");
+            if (ImGui::IsItemHovered() && assigned && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+                openSource();
+            DrawInspectorTooltipIfHovered("Choose a class, drop a C# file or double-click to edit");
+            if (ImGui::BeginDragDropTarget())
+            {
+                if (const auto* payload = ImGui::AcceptDragDropPayload(ScriptSource::DragPayload))
+                {
+                    const auto name = ScriptSource::DroppedClass(static_cast<const char*>(payload->Data));
+                    if (!name.empty())
+                    {
+                        className = name;
+                        RecordAssignment();
+                    }
+                    else
+                        HIMII_CORE_WARNING("No unique Entity class found. Choose a compiled class from the list.");
+                }
+                ImGui::EndDragDropTarget();
+            }
+            ImGui::SameLine();
+            if (ImGui::ArrowButton("##ChooseType", ImGuiDir_Down))
+                ImGui::OpenPopup("ChooseClass");
+            DrawInspectorTooltipIfHovered("Search compiled script classes");
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!assigned);
+            if (ImGui::Button("Edit", ImVec2(editWidth, height)))
+                openSource();
+            ImGui::EndDisabled();
+            ImGui::SetNextWindowSizeConstraints(ImVec2(260, 0), ImVec2(540, 360));
+            if (ImGui::BeginPopup("ChooseClass"))
+            {
+                static char search[256]{};
+                if (ImGui::IsWindowAppearing())
+                {
+                    search[0] = 0;
+                    ImGui::SetKeyboardFocusHere();
+                }
+                ImGui::SetNextItemWidth(-1);
+                ImGui::InputTextWithHint("##SearchTypes", "Search script classes...", search, sizeof(search));
+                bool found = false;
+                for (const auto& name : classes)
+                {
+                    if (*search && !ImStristr(name.c_str(), nullptr, search, nullptr))
+                        continue;
+                    found = true;
+                    if (ImGui::Selectable(name.c_str(), assigned && className == name))
+                    {
+                        className = name;
+                        RecordAssignment();
+                    }
+                }
+                if (!found)
+                    ImGui::TextDisabled(classes.empty() ? "No compiled Entity classes" : "No matching classes");
+                ImGui::EndPopup();
+            }
+        }, nullptr, !className.empty(), [&]() { className.clear(); });
+    }
+
+    bool DrawAnchorPresetPicker(glm::vec2& minimum, glm::vec2& maximum, bool& alignPivot, bool& snap)
+    {
+        if (ImGui::Button("Anchors"))
+            ImGui::OpenPopup("##AnchorPresets");
+        DrawInspectorTooltipIfHovered("Choose fixed or stretched anchors");
+        if (!ImGui::BeginPopup("##AnchorPresets"))
+            return false;
+        static constexpr const char* horizontal[] = {"Left", "Center", "Right", "Stretch"};
+        static constexpr const char* vertical[] = {"Top", "Middle", "Bottom", "Stretch"};
+        const float side = ImGui::GetFontSize() * 2.7f;
+        bool changed = false;
+        for (int row = 0; row < 4; ++row)
+        {
+            for (int column = 0; column < 4; ++column)
+            {
+                if (column)
+                    ImGui::SameLine();
+                ImGui::PushID(row * 4 + column);
+                const glm::vec2 low(column == 3 ? 0 : column * 0.5f, row == 3 ? 0 : 1 - row * 0.5f);
+                const glm::vec2 high(column == 3 ? 1 : low.x, row == 3 ? 1 : low.y);
+                const bool active = minimum == low && maximum == high;
+                if (ImGui::InvisibleButton("##Preset", {side, side}))
+                {
+                    minimum = low;
+                    maximum = high;
+                    alignPivot = ImGui::GetIO().KeyShift;
+                    snap = ImGui::GetIO().KeyAlt;
+                    changed = true;
+                    ImGui::CloseCurrentPopup();
+                }
+                const bool hovered = ImGui::IsItemHovered();
+                if (hovered)
+                    ImGui::SetTooltip("%s / %s", horizontal[column], vertical[row]);
+                auto* drawing = ImGui::GetWindowDrawList();
+                const auto start = ImGui::GetItemRectMin();
+                const auto point = [&](float x, float y) { return ImVec2(start.x + side * x, start.y + side * y); };
+                drawing->AddRectFilled(start, ImGui::GetItemRectMax(),
+                    ImGui::GetColorU32(hovered ? ImGuiCol_HeaderHovered : ImGuiCol_FrameBg), 3);
+                drawing->AddRect(point(0.16f, 0.16f), point(0.84f, 0.84f), ImGui::GetColorU32(ImGuiCol_TextDisabled));
+                drawing->AddRectFilled(point(0.16f + low.x * 0.44f, 0.16f + (1 - high.y) * 0.44f),
+                                        point(0.4f + high.x * 0.44f, 0.4f + (1 - low.y) * 0.44f),
+                                        ImGui::GetColorU32(ImGuiCol_CheckMark), 1);
+                if (active)
+                    drawing->AddRect(start, ImGui::GetItemRectMax(), ImGui::GetColorU32(ImGuiCol_CheckMark), 3, 0, 2);
+                ImGui::PopID();
+            }
+        }
+        ImGui::TextDisabled("Shift: Match pivot");
+        ImGui::TextDisabled("Alt: Snap to anchors");
+        ImGui::EndPopup();
+        return changed;
     }
 
     void DrawFloatControl(const std::string& label, float& value, float speed, float minimum, float maximum,
@@ -721,15 +923,20 @@ namespace Himii
 
         DrawPropertyRow(label, [&]()
         {
-            char buffer[2048];
-            std::memset(buffer, 0, sizeof(buffer));
-            std::snprintf(buffer, sizeof(buffer), "%s", value.c_str());
-
+            std::string buffer = value;
+            auto resize = [](ImGuiInputTextCallbackData* data)
+            {
+                auto& text = *static_cast<std::string*>(data->UserData);
+                text.resize(static_cast<size_t>(data->BufTextLen));
+                data->Buf = text.data();
+                return 0;
+            };
             const float lineHeight = ImGui::GetTextLineHeightWithSpacing();
             const ImVec2 inputSize(-1.0f, lineHeight * static_cast<float>(lineCount));
 
             ImGui::PushItemWidth(-1.0f);
-            const bool edited = ImGui::InputTextMultiline("##MultilineValue", buffer, sizeof(buffer), inputSize);
+            const bool edited = ImGui::InputTextMultiline("##MultilineValue", buffer.data(), buffer.capacity() + 1,
+                                                          inputSize, ImGuiInputTextFlags_CallbackResize, resize, &buffer);
             ImGui::PopItemWidth();
 
             if (edited || ImGui::IsItemDeactivatedAfterEdit())
@@ -1043,7 +1250,7 @@ namespace Himii
                                   const Ref<Texture2D>& previewTexture,
                                   const std::function<void()>& onClear,
                                   const std::function<bool(const ImGuiPayload*)>& onAssignPayload,
-                                  const std::function<void()>& onOpenEditor)
+                                  const std::function<void()>& onOpenEditor, const char* payloadType)
     {
         const AssetHandle handle = currentProperties ? currentProperties->NextAsset : AssetHandle(0);
         if (currentProperties)
@@ -1162,7 +1369,7 @@ namespace Himii
                 if (ImGui::BeginDragDropTarget())
                 {
                     if (const ImGuiPayload* payload =
-                            ImGui::AcceptDragDropPayload("CONTENT_BROWSER_ITEM"))
+                            ImGui::AcceptDragDropPayload(payloadType))
                     {
                         if (onAssignPayload && onAssignPayload(payload))
                             RecordAssignment();

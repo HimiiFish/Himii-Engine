@@ -1,4 +1,6 @@
 #include "World/Scene/Scene.h"
+#include "Module/UserInterface/RectangleLayout.h"
+#include "Module/UserInterface/UserInterfaceAsset.h"
 #include "World/Scene/Entity.h"
 #include "Hepch.h"
 #include "World/Scene/Components.h"
@@ -9,6 +11,7 @@
 #include "Module/Script/ScriptEngine.h"
 #include "EngineCore/Core/Log.h"
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <unordered_map>
@@ -49,51 +52,32 @@ namespace Himii
         return std::abs(localPoint.x) <= 0.5f && std::abs(localPoint.y) <= 0.5f;
     }
 
-    Entity Scene::HitTestUserInterfaceButton(
+    Entity Scene::HitTestUserInterfaceButton(Entity canvasEntity,
             float targetWidth, float targetHeight, const glm::vec2 &pointerInTargetPixels) const
     {
-        Entity canvasEntity = FindCanvasEntity();
         if (!canvasEntity)
             return {};
 
-        const glm::mat4 designToTargetMatrix = GetCanvasToScreenMatrix(targetWidth, targetHeight);
-        std::vector<Entity> buttonsInDrawOrder;
-
-        std::function<void(Entity)> collectSubtree;
-        collectSubtree = [&](Entity entity)
+        const glm::mat4 designToTargetMatrix = ScreenMatrixFor(canvasEntity, targetWidth, targetHeight);
+        Entity hit;
+        const auto visit = [&](auto&& recurse, Entity parent, const ResolvedRectTransform& bounds) -> void
         {
-            if (!entity || !entity.HasComponent<RectTransformComponent>())
-                return;
-
-            if (entity.HasComponent<UIButtonComponent>()
-                && entity.GetComponent<UIButtonComponent>().Interactable)
+            for (const auto& child : ResolveLayoutChildren(parent, bounds))
             {
-                buttonsInDrawOrder.push_back(entity);
+                Entity entity = GetEntityByUUID(child.Identifier);
+                if (entity.HasComponent<UIButtonComponent>() && entity.GetComponent<UIButtonComponent>().Interactable
+                    && IsPointInsideResolvedRect(child.Bounds, designToTargetMatrix, pointerInTargetPixels))
+                    hit = entity;
+                recurse(recurse, entity, child.Bounds);
             }
-
-            for (UUID childIdentifier : GetEntityChildren(entity))
-                collectSubtree(GetEntityByUUID(childIdentifier));
         };
-
-        for (UUID childIdentifier : GetEntityChildren(canvasEntity))
-            collectSubtree(GetEntityByUUID(childIdentifier));
-
-        for (auto iterator = buttonsInDrawOrder.rbegin(); iterator != buttonsInDrawOrder.rend();
-             ++iterator)
-        {
-            Entity entity = *iterator;
-            const ResolvedRectTransform resolvedRectTransform =
-                    ResolveRectTransform(entity, targetWidth, targetHeight);
-            if (IsPointInsideResolvedRect(
-                        resolvedRectTransform, designToTargetMatrix, pointerInTargetPixels))
-                return entity;
-        }
-
-        return {};
+        visit(visit, canvasEntity, ResolveRectTransform(canvasEntity, targetWidth, targetHeight));
+        return hit;
     }
 
     void Scene::ProcessUserInterfacePointer()
     {
+        UpdateScreens();
         m_UserInterfacePointerHandled = false;
         ClearUserInterfacePointerTransientState();
 
@@ -128,8 +112,18 @@ namespace Himii
         Entity hitEntity{};
         if (m_UserInterfacePointerInput.HasPosition)
         {
-            hitEntity = HitTestUserInterfaceButton(
-                    targetWidth, targetHeight, m_UserInterfacePointerInput.PositionInTargetPixels);
+            const auto screens = VisibleScreens();
+            for (auto iterator = screens.rbegin(); iterator != screens.rend(); ++iterator)
+            {
+                hitEntity = HitTestUserInterfaceButton(GetEntityByUUID(iterator->Root), targetWidth, targetHeight, m_UserInterfacePointerInput.PositionInTargetPixels);
+                if (hitEntity || iterator->Modal)
+                {
+                    m_UserInterfacePointerHandled = true;
+                    break;
+                }
+            }
+            if (!m_UserInterfacePointerHandled)
+                hitEntity = HitTestUserInterfaceButton(FindCanvasEntity(), targetWidth, targetHeight, m_UserInterfacePointerInput.PositionInTargetPixels);
         }
 
         const UUID hitIdentifier = hitEntity ? hitEntity.GetUUID() : UUID(0);
@@ -160,7 +154,33 @@ namespace Himii
             hitEntity.GetComponent<UIButtonComponent>().IsPointerInside = true;
         }
 
-        // Pressed visual: keep pressed on original target even if pointer leaves.
+        // 模态窗口出现或原界面隐藏时取消按下状态，避免释放事件穿过弹窗。
+        if (m_UserInterfacePressedEntityIdentifier != 0)
+        {
+            const auto found = m_ScreenEntities.find(m_UserInterfacePressedEntityIdentifier);
+            const auto screens = VisibleScreens();
+            bool blocked = found != m_ScreenEntities.end();
+            for (auto iterator = screens.rbegin(); iterator != screens.rend(); ++iterator)
+            {
+                if (found != m_ScreenEntities.end() && iterator->Root == found->second)
+                {
+                    blocked = false;
+                    break;
+                }
+                if (iterator->Modal)
+                {
+                    blocked = true;
+                    break;
+                }
+            }
+            if (blocked)
+            {
+                Entity pressed = GetEntityByUUID(m_UserInterfacePressedEntityIdentifier);
+                if (pressed && pressed.HasComponent<UIButtonComponent>())
+                    pressed.GetComponent<UIButtonComponent>().IsPressed = false;
+                m_UserInterfacePressedEntityIdentifier = 0;
+            }
+        }
         if (m_UserInterfacePressedEntityIdentifier != 0)
         {
             Entity pressedEntity = GetEntityByUUID(m_UserInterfacePressedEntityIdentifier);
@@ -195,30 +215,65 @@ namespace Himii
         }
     }
 
-    void Scene::RenderUI(float viewportWidth, float viewportHeight)
+    void Scene::RenderUI(Entity canvasEntity, float viewportWidth, float viewportHeight)
     {
         if (viewportWidth == 0.0f || viewportHeight == 0.0f)
             return;
 
-        Entity canvasEntity = FindCanvasEntity();
         if (!canvasEntity)
             return;
 
         const glm::mat4 projection = glm::ortho(0.0f, viewportWidth, 0.0f, viewportHeight, -1.0f, 1.0f);
         const glm::mat4 view = glm::mat4(1.0f);
-        const glm::mat4 canvasToScreen = GetCanvasToScreenMatrix(viewportWidth, viewportHeight);
+        const glm::mat4 canvasToScreen = ScreenMatrixFor(canvasEntity, viewportWidth, viewportHeight);
 
-        PrepareUserInterfaceFonts();
         RenderCommand::SetDepthTest(false);
         Renderer2D::BeginScene(projection, view);
-        RenderUIElements(canvasToScreen, viewportWidth, viewportHeight);
+        RenderUIElements(canvasEntity, canvasToScreen, viewportWidth, viewportHeight);
         Renderer2D::EndScene();
         RenderCommand::SetDepthTest(true);
     }
 
     void Scene::RenderGameUserInterface(uint32_t targetWidth, uint32_t targetHeight)
     {
-        RenderUI(static_cast<float>(targetWidth), static_cast<float>(targetHeight));
+        Entity sceneCanvas = FindCanvasEntity();
+        if (sceneCanvas || m_RuntimeScreens)
+            PrepareUserInterfaceFonts();
+        RenderUI(sceneCanvas, static_cast<float>(targetWidth), static_cast<float>(targetHeight));
+        if (m_RuntimeScreens)
+        {
+            RenderScreens(targetWidth, targetHeight);
+            return;
+        }
+
+        // Game 编辑预览使用独立实体树，不向编辑场景写入实例，也不执行脚本。
+        std::vector<uint64_t> settings;
+        for (auto handle : m_Registry.view<UserInterfaceScreenComponent>())
+        {
+            const auto& screen = m_Registry.get<UserInterfaceScreenComponent>(handle);
+            settings.insert(settings.end(), {m_Registry.get<IDComponent>(handle).ID, screen.Screen,
+                static_cast<uint64_t>(screen.SortOrder), screen.Visible, screen.Modal});
+        }
+        if (settings.empty())
+        {
+            m_ScreenPreview.reset();
+            return;
+        }
+        settings.push_back(UserInterfaceAsset::Revision());
+        if (!m_ScreenPreview || m_PreviewSettings != settings)
+        {
+            m_ScreenPreview = CreateRef<Scene>();
+            m_PreviewSettings = settings;
+            for (auto handle : m_Registry.view<UserInterfaceScreenComponent>())
+            {
+                const auto& screen = m_Registry.get<UserInterfaceScreenComponent>(handle);
+                auto copy = m_ScreenPreview->CreateEntityWithUUID(m_Registry.get<IDComponent>(handle).ID, "Screen");
+                copy.AddComponent<UserInterfaceScreenComponent>(screen);
+            }
+            m_ScreenPreview->MountScreens();
+        }
+        m_ScreenPreview->PrepareUserInterfaceFonts();
+        m_ScreenPreview->RenderScreens(targetWidth, targetHeight);
     }
 
     void Scene::PrepareUserInterfaceFonts()
@@ -253,42 +308,29 @@ namespace Himii
         }
     }
 
-    void Scene::RenderUIElements(
-            const glm::mat4& designToTargetMatrix, float targetWidth, float targetHeight)
+    namespace
     {
-        Entity canvasEntity = FindCanvasEntity();
-        if (!canvasEntity)
-            return;
-
         enum class UserInterfacePrimitiveType
         {
             None = 0,
             Image,
             Text
         };
-        UserInterfacePrimitiveType lastPrimitiveType = UserInterfacePrimitiveType::None;
-        const auto flushIfPrimitiveTypeChanged =
-                [&](UserInterfacePrimitiveType nextPrimitiveType)
+
+        void DrawUserInterfaceItem(Entity entity, const Scene::ResolvedRectTransform& resolvedRectTransform,
+                                   const glm::mat4& designToTargetMatrix, UserInterfacePrimitiveType& lastPrimitiveType)
         {
-            if (lastPrimitiveType != UserInterfacePrimitiveType::None
-                && lastPrimitiveType != nextPrimitiveType)
+            const auto flushIfPrimitiveTypeChanged =
+                    [&](UserInterfacePrimitiveType nextPrimitiveType)
             {
-                // 有序命令流：相邻不同类型批次强制分隔，保持 SiblingIndex 顺序。
-                Renderer2D::FlushCurrentBatch();
-            }
-            lastPrimitiveType = nextPrimitiveType;
-        };
-
-        std::function<void(Entity)> drawUserInterfaceSubtree;
-        drawUserInterfaceSubtree = [&](Entity entity)
-        {
-            if (!entity || !entity.HasComponent<RectTransformComponent>())
-                return;
-
-            const ResolvedRectTransform resolvedRectTransform =
-                    ResolveRectTransform(entity, targetWidth, targetHeight);
-            if (!resolvedRectTransform.Valid)
-                return;
+                if (lastPrimitiveType != UserInterfacePrimitiveType::None
+                    && lastPrimitiveType != nextPrimitiveType)
+                {
+                    // 有序命令流：相邻不同类型批次强制分隔，保持 SiblingIndex 顺序。
+                    Renderer2D::FlushCurrentBatch();
+                }
+                lastPrimitiveType = nextPrimitiveType;
+            };
 
             if (entity.HasComponent<UIImageComponent>())
             {
@@ -334,13 +376,64 @@ namespace Himii
                             (int)(entt::entity)entity);
                 }
             }
+        }
+    }
 
-            for (UUID childIdentifier : GetEntityChildren(entity))
-                drawUserInterfaceSubtree(GetEntityByUUID(childIdentifier));
+    void Scene::RenderUserInterfacePreview(const std::vector<UserInterfacePreviewItem>& items,
+                                            glm::vec2 size, glm::vec2 center, float scale,
+                                            const glm::vec4& background)
+    {
+        if (size.x <= 0 || size.y <= 0 || scale <= 0)
+            return;
+        // 所有文字先准备字形，避免批次中途重建字体图集导致前面控件的纹理坐标失效。
+        std::unordered_map<Font*, std::pair<Ref<Font>, std::string>> fonts;
+        for (const auto& item : items)
+        {
+            Entity entity = item.Target;
+            if (!entity.HasComponent<UITextComponent>())
+                continue;
+            const auto& text = entity.GetComponent<UITextComponent>();
+            auto font = text.FontAsset ? text.FontAsset : Font::GetDefault();
+            if (!font)
+                continue;
+            auto& collection = fonts[font.get()];
+            collection.first = font;
+            collection.second += text.TextString;
+        }
+        for (auto& [font, collection] : fonts)
+            font->EnsureGlyphsForText(collection.second);
+
+        const auto projection = glm::ortho(0.0f, size.x, 0.0f, size.y, -1.0f, 1.0f);
+        const auto matrix = glm::translate(glm::mat4(1), glm::vec3(center, 0))
+                          * glm::scale(glm::mat4(1), glm::vec3(scale, scale, 1));
+        RenderCommand::SetDepthTest(false);
+        Renderer2D::BeginScene(projection, glm::mat4(1));
+        Renderer2D::DrawQuad(glm::vec2(size * 0.5f), size, background);
+        auto previous = UserInterfacePrimitiveType::Image;
+        for (const auto& item : items)
+            DrawUserInterfaceItem(item.Target, item.Bounds, matrix, previous);
+        Renderer2D::EndScene();
+        RenderCommand::SetDepthTest(true);
+    }
+
+    void Scene::RenderUIElements(Entity canvasEntity,
+            const glm::mat4& designToTargetMatrix, float targetWidth, float targetHeight)
+    {
+        if (!canvasEntity)
+            return;
+
+        UserInterfacePrimitiveType lastPrimitiveType = UserInterfacePrimitiveType::None;
+
+        const auto visit = [&](auto&& recurse, Entity parent, const ResolvedRectTransform& bounds) -> void
+        {
+            for (const auto& child : ResolveLayoutChildren(parent, bounds))
+            {
+                Entity entity = GetEntityByUUID(child.Identifier);
+                DrawUserInterfaceItem(entity, child.Bounds, designToTargetMatrix, lastPrimitiveType);
+                recurse(recurse, entity, child.Bounds);
+            }
         };
-
-        for (UUID childIdentifier : GetEntityChildren(canvasEntity))
-            drawUserInterfaceSubtree(GetEntityByUUID(childIdentifier));
+        visit(visit, canvasEntity, ResolveRectTransform(canvasEntity, targetWidth, targetHeight));
     }
 
     Scene::OrthographicViewBounds Scene::GetPrimaryOrthographicViewBounds() const
@@ -468,7 +561,7 @@ namespace Himii
         DrawCanvasDesignBounds(glm::vec4(0.35f, 0.85f, 0.95f, 0.9f));
 
         if (drawUserInterfaceContent && FindCanvasEntity())
-            RenderUIElements(
+            RenderUIElements(FindCanvasEntity(),
                     GetDesignToWorldMatrix(),
                     static_cast<float>(m_ViewportWidth),
                     static_cast<float>(m_ViewportHeight));
@@ -491,13 +584,22 @@ namespace Himii
     {
         auto canvasView = m_Registry.view<CanvasComponent>();
         for (auto entityHandle : canvasView)
-            return Entity{entityHandle, const_cast<Scene*>(this)};
+            if (!IsScreenInstanceEntity(m_Registry.get<IDComponent>(entityHandle).ID))
+                return Entity{entityHandle, const_cast<Scene*>(this)};
         return {};
+    }
+
+    Entity Scene::CanvasFor(Entity entity) const
+    {
+        if (!entity)
+            return {};
+        const auto found = m_ScreenEntities.find(entity.GetUUID());
+        return found == m_ScreenEntities.end() ? FindCanvasEntity() : GetEntityByUUID(found->second);
     }
 
     bool Scene::IsEntityUnderCanvas(Entity entity) const
     {
-        Entity canvasEntity = FindCanvasEntity();
+        Entity canvasEntity = CanvasFor(entity);
         if (!entity || !canvasEntity)
             return false;
         if (entity == canvasEntity)
@@ -508,19 +610,118 @@ namespace Himii
     Scene::CanvasLayoutContext Scene::GetCanvasLayoutContext(
             float targetWidth, float targetHeight) const
     {
+        return LayoutFor(FindCanvasEntity(), targetWidth, targetHeight);
+    }
+
+    Scene::CanvasLayoutContext Scene::LayoutFor(Entity canvasEntity, float targetWidth, float targetHeight) const
+    {
         CanvasLayoutContext context;
-        Entity canvasEntity = FindCanvasEntity();
         if (!canvasEntity || targetWidth <= 0.0f || targetHeight <= 0.0f)
             return context;
 
-        const auto& canvas = canvasEntity.GetComponent<CanvasComponent>();
         context.Valid = true;
         context.TargetSize = {targetWidth, targetHeight};
-        context.ScaleFactor = canvas.ScaleMode == CanvasScaleMode::ConstantPixelSize
-                                      ? 1.0f
-                                      : ComputeCanvasScaleFactor(targetWidth, targetHeight);
+        context.ScaleFactor = ScaleFor(canvasEntity, targetWidth, targetHeight);
         context.LogicalSize = context.TargetSize / std::max(context.ScaleFactor, 1.0e-5f);
         return context;
+    }
+
+    static bool DrivesChildren(Entity parent)
+    {
+        return parent && parent.HasComponent<UserInterfaceLayoutComponent>()
+            && parent.GetComponent<UserInterfaceLayoutComponent>().Enabled
+            && !parent.HasComponent<UserInterfaceWidgetComponent>();
+    }
+
+    bool Scene::IsLayoutControlled(Entity child) const
+    {
+        return child && DrivesChildren(GetParentEntity(child));
+    }
+
+    std::vector<Scene::LayoutChild> Scene::ResolveLayoutChildren(
+            Entity parent, const ResolvedRectTransform& bounds) const
+    {
+        std::vector<LayoutChild> children;
+        if (!parent || !bounds.Valid)
+            return children;
+        const auto& identifiers = GetEntityChildren(parent);
+        children.reserve(identifiers.size());
+        for (UUID identifier : identifiers)
+        {
+            Entity child = GetEntityByUUID(identifier);
+            if (child && child.HasComponent<RectTransformComponent>())
+                children.push_back({identifier, ResolveChildRectangle(child.GetComponent<RectTransformComponent>(), bounds)});
+        }
+        if (children.empty() || !DrivesChildren(parent))
+            return children;
+
+        const auto& layout = parent.GetComponent<UserInterfaceLayoutComponent>();
+        const bool grid = layout.Direction == UserInterfaceLayoutComponent::Grid;
+        const bool vertical = layout.Direction == UserInterfaceLayoutComponent::Vertical;
+        const int mainAxis = vertical ? 1 : 0;
+        const int crossAxis = 1 - mainAxis;
+        const glm::vec2 start = glm::max(glm::vec2(layout.PaddingLeft, layout.PaddingTop), glm::vec2(0));
+        const glm::vec2 end = glm::max(glm::vec2(layout.PaddingRight, layout.PaddingBottom), glm::vec2(0));
+        const auto available = glm::max(bounds.Size - start - end, glm::vec2(0));
+        const auto spacing = glm::max(layout.Spacing, glm::vec2(0));
+        const auto cell = glm::max(layout.CellSize, glm::vec2(1));
+        const int alignment = std::clamp(layout.Alignment, 0, 8);
+        const glm::vec2 fraction = glm::vec2(alignment % 3, alignment / 3) * 0.5f;
+        const int count = static_cast<int>(children.size());
+        int columns = vertical ? 1 : count;
+        if (grid)
+        {
+            const float capacity = (available.x + spacing.x) / (cell.x + spacing.x);
+            columns = layout.Columns > 0 ? std::min(layout.Columns, count)
+                                         : static_cast<int>(std::clamp(capacity, 1.0f, static_cast<float>(count)));
+        }
+        const int rows = 1 + (count - 1) / columns;
+        const glm::vec2 tracks(columns, rows);
+        const auto gaps = spacing * (tracks - 1.0f);
+        const auto share = glm::max((available - gaps) / tracks, glm::vec2(0.01f));
+        glm::vec2 extent(0);
+        for (auto& child : children)
+        {
+            auto& size = child.Bounds.Size;
+            if (grid)
+                size = cell;
+            if (layout.FillWidth)
+                size.x = share.x;
+            if (layout.FillHeight)
+                size.y = share.y;
+            if (grid)
+                extent = tracks * size;
+            else
+            {
+                extent[mainAxis] += size[mainAxis];
+                extent[crossAxis] = std::max(extent[crossAxis], size[crossAxis]);
+            }
+        }
+        extent += gaps;
+        // 先按左上原点排版，再转换为父矩形中心原点、向上为正的逻辑坐标。
+        const auto origin = start + (available - extent) * fraction;
+        float cursor = 0;
+        for (int index = 0; index < count; ++index)
+        {
+            auto& child = children[index];
+            const auto size = child.Bounds.Size;
+            glm::vec2 offset = origin;
+            if (grid)
+                offset += glm::vec2(index % columns, index / columns) * (size + spacing);
+            else
+            {
+                offset[mainAxis] += cursor;
+                offset[crossAxis] += (extent[crossAxis] - size[crossAxis]) * fraction[crossAxis];
+                cursor += size[mainAxis] + spacing[mainAxis];
+            }
+            auto& transform = GetEntityByUUID(child.Identifier).GetComponent<RectTransformComponent>();
+            // 自动布局只接管中心和尺寸，保留已计算的父级变换与子控件旋转。
+            const auto center = (offset + (size - bounds.Size) * 0.5f) * glm::vec2(1, -1);
+            child.Bounds.WorldTransform[3] = bounds.WorldTransform * glm::vec4(center, 0, 1);
+            transform.ResolvedSize = size;
+            transform.CachedWorldTransform = child.Bounds.WorldTransform;
+        }
+        return children;
     }
 
     Scene::ResolvedRectTransform Scene::ResolveRectTransform(
@@ -530,11 +731,11 @@ namespace Himii
         if (!entity || !entity.HasComponent<RectTransformComponent>() || !IsEntityUnderCanvas(entity))
             return result;
 
-        const CanvasLayoutContext context = GetCanvasLayoutContext(targetWidth, targetHeight);
+        Entity canvasEntity = CanvasFor(entity);
+        const CanvasLayoutContext context = LayoutFor(canvasEntity, targetWidth, targetHeight);
         if (!context.Valid)
             return result;
 
-        Entity canvasEntity = FindCanvasEntity();
         if (entity == canvasEntity)
         {
             result.Valid = true;
@@ -557,40 +758,23 @@ namespace Himii
             return result;
 
         auto& rectTransform = entity.GetComponent<RectTransformComponent>();
-        const glm::vec2 anchorMinimum = glm::clamp(
-                rectTransform.AnchorMinimum, glm::vec2(0.0f), glm::vec2(1.0f));
-        const glm::vec2 anchorMaximum = glm::clamp(
-                rectTransform.AnchorMaximum, anchorMinimum, glm::vec2(1.0f));
-        const glm::vec2 pivot = glm::clamp(rectTransform.Pivot, glm::vec2(0.0f), glm::vec2(1.0f));
-
-        const glm::vec2 anchorRange = anchorMaximum - anchorMinimum;
-        const glm::vec2 resolvedSize =
-                glm::max(parentResult.Size * anchorRange + rectTransform.SizeDelta, glm::vec2(0.01f));
-        const glm::vec2 anchorReference =
-                -parentResult.Size * 0.5f
-                + parentResult.Size
-                          * (anchorMinimum + anchorRange * pivot);
-        const glm::vec2 pivotPosition = anchorReference + rectTransform.AnchoredPosition;
-        const glm::vec2 rectCenter = pivotPosition + (glm::vec2(0.5f) - pivot) * resolvedSize;
-
-        const glm::mat4 localTransform =
-                glm::translate(glm::mat4(1.0f), glm::vec3(rectCenter, 0.0f))
-                * glm::rotate(
-                        glm::mat4(1.0f), rectTransform.RotationRadians,
-                        glm::vec3(0.0f, 0.0f, 1.0f));
-
-        result.Valid = true;
-        result.Size = resolvedSize;
-        result.WorldTransform = parentResult.WorldTransform * localTransform;
-        rectTransform.ResolvedSize = resolvedSize;
-        rectTransform.CachedWorldTransform = result.WorldTransform;
-        rectTransform.WorldTransformDirty = false;
-        return result;
+        if (DrivesChildren(parentEntity))
+        {
+            for (const auto& child : ResolveLayoutChildren(parentEntity, parentResult))
+                if (child.Identifier == entity.GetUUID())
+                    return child.Bounds;
+            return {};
+        }
+        return ResolveChildRectangle(rectTransform, parentResult);
     }
 
     float Scene::ComputeCanvasScaleFactor(float viewportWidth, float viewportHeight) const
     {
-        Entity canvasEntity = FindCanvasEntity();
+        return ScaleFor(FindCanvasEntity(), viewportWidth, viewportHeight);
+    }
+
+    float Scene::ScaleFor(Entity canvasEntity, float viewportWidth, float viewportHeight) const
+    {
         if (!canvasEntity)
             return 1.0f;
 
@@ -599,6 +783,12 @@ namespace Himii
         const float referenceHeight = std::max(canvas.ReferenceResolution.y, 1.0f);
         const float scaleWidth = viewportWidth / referenceWidth;
         const float scaleHeight = viewportHeight / referenceHeight;
+        if (canvas.ScaleMode == CanvasScaleMode::ConstantPixelSize)
+            return 1.0f;
+        if (canvas.ScaleMode == CanvasScaleMode::Expand)
+            return std::min(scaleWidth, scaleHeight);
+        if (canvas.ScaleMode == CanvasScaleMode::Shrink)
+            return std::max(scaleWidth, scaleHeight);
         const float match = glm::clamp(canvas.MatchWidthOrHeight, 0.0f, 1.0f);
 
         // Unity Scale With Screen Size（对数加权）
@@ -610,10 +800,12 @@ namespace Himii
 
     glm::mat4 Scene::GetCanvasToScreenMatrix(float viewportWidth, float viewportHeight) const
     {
-        if (!FindCanvasEntity())
-            return glm::mat4(1.0f);
+        return ScreenMatrixFor(FindCanvasEntity(), viewportWidth, viewportHeight);
+    }
 
-        const CanvasLayoutContext context = GetCanvasLayoutContext(viewportWidth, viewportHeight);
+    glm::mat4 Scene::ScreenMatrixFor(Entity canvas, float viewportWidth, float viewportHeight) const
+    {
+        const CanvasLayoutContext context = LayoutFor(canvas, viewportWidth, viewportHeight);
         if (!context.Valid)
             return glm::mat4(1.0f);
         // 设计中心原点 → 屏幕中心；letterbox 由 scaleFactor 保证等比。

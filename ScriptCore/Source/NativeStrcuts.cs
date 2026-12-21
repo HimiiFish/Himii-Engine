@@ -167,6 +167,12 @@ namespace HimiiEngine
         public IntPtr FontAsset_PreloadCharacters;
         public IntPtr FontAsset_PreloadTextAsync;
         public IntPtr FontAsset_WaitForPendingGenerations;
+        public IntPtr Screen_Create;
+        public IntPtr Screen_Mounted;
+        public IntPtr Screen_Read;
+        public IntPtr Screen_Write;
+        public IntPtr Screen_Destroy;
+        public IntPtr Screen_Find;
     }
 
     [StructLayout(LayoutKind.Sequential)]

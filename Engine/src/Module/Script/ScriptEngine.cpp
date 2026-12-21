@@ -8,6 +8,8 @@
 #include "World/Scene/Entity.h"
 
 #include <iostream>
+#include <algorithm>
+#include <sstream>
 #include <filesystem>
 #include <vector>
 
@@ -42,7 +44,7 @@ namespace Himii
     static float s_ScriptDeltaTime = 0.0f;
     std::unordered_map<UUID, void *> ScriptEngine::s_EntityInstanceMap;
 
-    typedef void(CORECLR_DELEGATE_CALLTYPE *LoadAssemblyFn)(const char *filepath);
+    typedef int(CORECLR_DELEGATE_CALLTYPE *LoadAssemblyFn)(const char *filepath);
     typedef int(CORECLR_DELEGATE_CALLTYPE *ClassExistsFn)(const char *className);
 
     typedef void *(CORECLR_DELEGATE_CALLTYPE *InstantiateClassFn)(uint64_t entityID, const char *className, int flags);
@@ -81,8 +83,45 @@ namespace Himii
     typedef const char *(CORECLR_DELEGATE_CALLTYPE *GetStringFn)(void *handle, const char *name);
     typedef void(CORECLR_DELEGATE_CALLTYPE *SetStringFn)(void *handle, const char *name, const char *value);
 
+    using FieldVisitor = void (*)(void*, const char*, const char*, const char*, const char*,
+                                   float, float, float, int, int);
+    static int (CORECLR_DELEGATE_CALLTYPE *s_GetInspectorFields)(const char*, void*, FieldVisitor) = nullptr;
+    static void (CORECLR_DELEGATE_CALLTYPE *s_ReleaseText)(const char*) = nullptr;
+    static std::unordered_map<std::string, std::vector<ScriptInspectorField>> s_InspectorFields;
+
+    static void CollectField(void* context, const char* name, const char* type, const char* header,
+                             const char* tooltip, float minimum, float maximum, float space, int lines, int flags)
+    {
+        static const std::unordered_map<std::string, ScriptFieldType> types{
+            {"Single", ScriptFieldType::Float}, {"Int32", ScriptFieldType::Int}, {"Boolean", ScriptFieldType::Bool},
+            {"Vector2", ScriptFieldType::Vector2}, {"Vector3", ScriptFieldType::Vector3}, {"Vector4", ScriptFieldType::Vector4},
+            {"Entity", ScriptFieldType::Entity}, {"Button", ScriptFieldType::Button}, {"String", ScriptFieldType::String},
+            {"KeyCode", ScriptFieldType::KeyCode}
+        };
+        const auto found = types.find(type);
+        if (found == types.end())
+            return;
+        auto& fields = *static_cast<std::vector<ScriptInspectorField>*>(context);
+        fields.push_back({name, header, tooltip, found->second, minimum, maximum, space, lines,
+                          (flags & 1) != 0, (flags & 2) != 0});
+    }
+
+    const std::vector<ScriptInspectorField>& ScriptEngine::GetInspectorFields(const std::string& className)
+    {
+        static const std::vector<ScriptInspectorField> empty;
+        const auto cached = s_InspectorFields.find(className);
+        if (cached != s_InspectorFields.end())
+            return cached->second;
+        std::vector<ScriptInspectorField> fields;
+        if (!s_GetInspectorFields || !s_GetInspectorFields(className.c_str(), &fields, CollectField))
+            return empty;
+        return s_InspectorFields.emplace(className, std::move(fields)).first->second;
+    }
+
     static LoadAssemblyFn s_LoadGameAssembly = nullptr;
     static ClassExistsFn s_EntityClassExists = nullptr;
+    static int (CORECLR_DELEGATE_CALLTYPE *s_GetEntityClassNames)(char*, int) = nullptr;
+    static std::vector<std::string> s_EntityClassNames;
 
     static InstantiateClassFn s_InstantiateClass = nullptr;
     static ReleaseInstanceFn s_ReleaseInstance = nullptr;
@@ -215,6 +254,12 @@ namespace Himii
     void ScriptEngine::Shutdown()
     {
         ReleaseAllInstances();
+        s_EntityClassNames.clear();
+        s_InspectorFields.clear();
+        s_GetInspectorFields = nullptr;
+        s_ReleaseText = nullptr;
+        s_GetEntityClassNames = nullptr;
+        s_EntityClassExists = nullptr;
         s_SceneContext = nullptr;
 
         if (cxt)
@@ -259,6 +304,9 @@ namespace Himii
         load_assembly_and_get_function_pointer(filepath.c_str(), STR("HimiiEngine.ScriptManager, ScriptCore"),
                                                STR("EntityClassExists"), UNMANAGEDCALLERSONLY_METHOD, nullptr,
                                                (void **)&s_EntityClassExists);
+        load_assembly_and_get_function_pointer(filepath.c_str(), STR("HimiiEngine.ScriptManager, ScriptCore"),
+                                               STR("GetEntityClassNames"), UNMANAGEDCALLERSONLY_METHOD, nullptr,
+                                               (void **)&s_GetEntityClassNames);
 
         load_assembly_and_get_function_pointer(filepath.c_str(), STR("HimiiEngine.ScriptManager, ScriptCore"),
                                                STR("InstantiateClass"), UNMANAGEDCALLERSONLY_METHOD, nullptr,
@@ -316,8 +364,11 @@ namespace Himii
                                                STR("ClearAllButtonOnClick"), UNMANAGEDCALLERSONLY_METHOD, nullptr,
                                                (void **)&s_ClearAllButtonOnClick);
 
-        // [NEW] Load Reflection Bridge functions
         const char_t *bridge_type = STR("HimiiEngine.ReflectionBridge, ScriptCore");
+        load_assembly_and_get_function_pointer(filepath.c_str(), bridge_type, STR("GetInspectorFields"),
+                                               UNMANAGEDCALLERSONLY_METHOD, nullptr, (void **)&s_GetInspectorFields);
+        load_assembly_and_get_function_pointer(filepath.c_str(), bridge_type, STR("ReleaseText"),
+                                               UNMANAGEDCALLERSONLY_METHOD, nullptr, (void **)&s_ReleaseText);
         load_assembly_and_get_function_pointer(filepath.c_str(), bridge_type, STR("GetFields"),
                                                UNMANAGEDCALLERSONLY_METHOD, nullptr, (void **)&s_GetFields);
         load_assembly_and_get_function_pointer(filepath.c_str(), bridge_type, STR("GetFloat"),
@@ -365,24 +416,29 @@ namespace Himii
         return std::filesystem::absolute(Project::GetProjectDirectory() / Project::GetConfig().ScriptModulePath);
     }
 
-    bool ScriptEngine::RequestCompileAndReload(const std::filesystem::path &projectPath)
+    bool ScriptEngine::RequestCompileAndReload(const std::filesystem::path& projectPath,
+                                               std::function<void(ScriptReloadResult)> completed,
+                                               std::function<bool()> stillCurrent)
     {
-        if (ScriptCompiler::IsCompiling())
+        if (!Project::GetActive())
             return false;
-
-        return ScriptCompiler::RequestBuild(projectPath, [projectPath](bool success)
+        return ScriptCompiler::RequestBuild(projectPath,
+            [project = Project::GetActive(), assembly = GetGameAssemblyDllPath(), completed = std::move(completed),
+             stillCurrent = std::move(stillCurrent)](bool success)
         {
-            if (!success)
+            ScriptReloadResult result = ScriptReloadResult::Superseded;
+            if (Project::GetActive() == project && assembly == GetGameAssemblyDllPath() && (!stillCurrent || stillCurrent()))
             {
-                std::cerr << "[ScriptEngine] Script compile failed.\n";
-                return;
+                result = ScriptReloadResult::BuildFailed;
+                if (success)
+                {
+                    result = LoadAppAssembly(assembly) ? ScriptReloadResult::Success : ScriptReloadResult::LoadFailed;
+                    if (result == ScriptReloadResult::LoadFailed)
+                        HIMII_CORE_ERROR("Could not load the compiled script assembly: {0}", assembly.u8string());
+                }
             }
-
-            auto dllPath = GetGameAssemblyDllPath();
-            if (std::filesystem::exists(dllPath))
-                LoadAppAssembly(dllPath);
-            else
-                std::cerr << "[ScriptEngine] DLL not found at: " << dllPath << std::endl;
+            if (completed)
+                completed(result);
         });
     }
 
@@ -394,19 +450,45 @@ namespace Himii
             return false;
         }
 
-        ReleaseAllInstances();
-
-        if (!s_LoadGameAssembly)
+        if (!s_LoadGameAssembly || !s_GetInspectorFields || !s_GetEntityClassNames)
             return false;
-
-        auto absolutePath = std::filesystem::absolute(filepath);
-        s_LoadGameAssembly(absolutePath.string().c_str());
+        const auto absolutePath = std::filesystem::absolute(filepath);
+        if (!s_LoadGameAssembly(absolutePath.u8string().c_str()))
+            return false;
+        ReleaseAllInstances();
+        s_InspectorFields.clear();
+        s_EntityClassNames.clear();
+        if (s_GetEntityClassNames)
+        {
+            const int length = s_GetEntityClassNames(nullptr, 0);
+            if (length > 0)
+            {
+                std::string names(static_cast<size_t>(length), '\0');
+                if (s_GetEntityClassNames(names.data(), length) == length)
+                {
+                    std::istringstream lines(names);
+                    std::string name;
+                    while (std::getline(lines, name))
+                        s_EntityClassNames.push_back(name);
+                }
+            }
+        }
         return true;
     }
 
     bool ScriptEngine::IsRuntimeActive()
     {
         return s_SceneContext != nullptr;
+    }
+
+    void ScriptEngine::ReleaseEntityInstance(UUID identifier)
+    {
+        auto found = s_EntityInstanceMap.find(identifier);
+        if (found == s_EntityInstanceMap.end())
+            return;
+        auto* handle = found->second;
+        s_EntityInstanceMap.erase(found);
+        DestroyInstance(handle);
     }
 
     void ScriptEngine::ReleaseAllInstances()
@@ -452,7 +534,7 @@ namespace Himii
             return;
         }
 
-        for (const auto &[name, field] : sc.Fields)
+        for (const auto &[name, field] : GetScriptFieldMap(entity))
         {
             if (field.Type == ScriptFieldType::Float)
             {
@@ -545,6 +627,16 @@ namespace Himii
         return s_ScriptDeltaTime;
     }
 
+    const std::vector<std::string>& ScriptEngine::GetEntityClassNames()
+    {
+        return s_EntityClassNames;
+    }
+
+    bool ScriptEngine::IsCoreLoaded()
+    {
+        return s_EntityClassExists && s_GetEntityClassNames;
+    }
+
     bool ScriptEngine::EntityClassExists(const std::string &fullClassName)
     {
         if (fullClassName.empty())
@@ -573,151 +665,70 @@ namespace Himii
         return s_ActiveSceneRelativePath;
     }
 
-    // [NEW] Maps C# fields to C++ ScriptFieldMap
     ScriptFieldMap& ScriptEngine::GetScriptFieldMap(Entity entity)
     {
-        auto& sc = entity.GetComponent<ScriptComponent>();
-        
-        UUID entityID = entity.GetUUID();
-        void* instance = GetEntityScriptInstance(entityID);
-        
-        // If we instantiate here, we must be careful about Lifecycle.
-        bool createdTemp = false;
-        if (!instance)
+        auto& script = entity.GetComponent<ScriptComponent>();
+        const auto& descriptions = GetInspectorFields(script.ClassName);
+        if (!s_InspectorFields.count(script.ClassName))
+            return script.Fields;
+
+        auto compatible = [&](const ScriptInspectorField& description)
         {
-             instance = InstantiateClass(entityID, sc.ClassName, ScriptInstanceFlags::None);
-             createdTemp = true;
-        }
+            auto found = script.Fields.find(description.Name);
+            return found != script.Fields.end() && found->second.Type == description.Type;
+        };
+        if (script.Fields.size() == descriptions.size()
+            && std::all_of(descriptions.begin(), descriptions.end(), compatible))
+            return script.Fields;
 
-        if (instance)
+        // 仅新增字段或类型变化时读取初始值。临时对象不登记到运行实例表，也不调用玩法生命周期。
+        const UUID identifier = entity.GetUUID();
+        void* instance = GetEntityScriptInstance(identifier);
+        const bool temporary = !instance;
+        if (temporary && !std::all_of(descriptions.begin(), descriptions.end(), compatible))
         {
-            std::string fieldsStr = GetFields(instance);
-            // Format: "Name:Type;Name:Type;"
-            
-            std::unordered_map<std::string, ScriptFieldInstance> newFields;
-            std::vector<std::string> currentFieldNames;
-
-            std::stringstream ss(fieldsStr);
-            std::string segment;
-            while (std::getline(ss, segment, ';'))
-            {
-                size_t colonPos = segment.find(':');
-                if (colonPos != std::string::npos)
-                {
-                    std::string name = segment.substr(0, colonPos);
-                    std::string typeStr = segment.substr(colonPos + 1);
-                    
-                    currentFieldNames.push_back(name);
-
-                    // Determine Type
-                    ScriptFieldType type = ScriptFieldType::None;
-                    if (typeStr == "Single") type = ScriptFieldType::Float;
-                    else if (typeStr == "Int32") type = ScriptFieldType::Int;
-                    else if (typeStr == "Boolean") type = ScriptFieldType::Bool;
-                    else if (typeStr == "Vector2") type = ScriptFieldType::Vector2;
-                    else if (typeStr == "Vector3") type = ScriptFieldType::Vector3;
-                    else if (typeStr == "Vector4") type = ScriptFieldType::Vector4;
-                    else if (typeStr == "Entity") type = ScriptFieldType::Entity;
-                    else if (typeStr == "String") type = ScriptFieldType::String;
-                    else if (typeStr == "KeyCode") type = ScriptFieldType::KeyCode;
-                    else if (typeStr == "Button") type = ScriptFieldType::Button;
-
-                    if (type != ScriptFieldType::None)
-                    {
-                        // If field exists, keep its value (unless type mismatched completely)
-                        if (sc.Fields.find(name) != sc.Fields.end())
-                        {
-                            ScriptFieldInstance& existingField = sc.Fields[name];
-                            if (existingField.Type == type)
-                            {
-                                newFields[name] = existingField;
-                            }
-                            else
-                            {
-                                // Type mismatch, use new default
-                                ScriptFieldInstance fieldInst;
-                                fieldInst.Type = type;
-                                // Get default... (same as below)
-                                // We can extract a helper for getting value but for now duplicate
-                                // Actually, let's just fall through to "new field" logic for simplicity or copy-paste
-                                // But if we want to overwrite, we need to read from C# again.
-                                // Let's just create a function to read value.
-                            }
-                        }
-                        
-                        // If not in newFields yet (either new or type mismatch handling needed)
-                        if (newFields.find(name) == newFields.end())
-                        {
-                             ScriptFieldInstance fieldInst;
-                             fieldInst.Type = type;
-                             
-                             // Get default value from C# instance
-                             if (type == ScriptFieldType::Float)
-                             {
-                                 float val; GetFloat(instance, name, val);
-                                 fieldInst.SetValue(val);
-                             }
-                             else if (type == ScriptFieldType::Int)
-                             {
-                                 int val; GetInt(instance, name, val);
-                                 fieldInst.SetValue(val);
-                             }
-                             else if (type == ScriptFieldType::Bool)
-                             {
-                                 bool val; GetBool(instance, name, val);
-                                 fieldInst.SetValue(val);
-                             }
-                             else if (type == ScriptFieldType::Vector2)
-                             {
-                                 glm::vec2 val; GetVector2(instance, name, val);
-                                 fieldInst.SetValue(val);
-                             }
-                             else if (type == ScriptFieldType::Vector3)
-                             {
-                                 glm::vec3 val; GetVector3(instance, name, val);
-                                 fieldInst.SetValue(val);
-                             }
-                             else if (type == ScriptFieldType::Vector4)
-                             {
-                                 glm::vec4 val; GetVector4(instance, name, val);
-                                 fieldInst.SetValue(val);
-                             }
-                             else if (type == ScriptFieldType::Entity || type == ScriptFieldType::Button)
-                             {
-                                 UUID entityID{};
-                                 if (GetEntityField(instance, name, entityID))
-                                     fieldInst.SetValue(entityID);
-                             }
-                             else if (type == ScriptFieldType::String)
-                             {
-                                 std::string value;
-                                 GetString(instance, name, value);
-                                 fieldInst.SetValue(std::move(value));
-                             }
-                             else if (type == ScriptFieldType::KeyCode)
-                             {
-                                 int code = 0;
-                                 GetInt(instance, name, code);
-                                 fieldInst.SetValue(code);
-                             }
-
-                             newFields[name] = fieldInst;
-                        }
-                    }
-                }
-            }
-            
-            // Replace fields with the new set (pruning old ones)
-            sc.Fields = newFields;
-            
-            if (createdTemp)
-            {
-                DestroyInstance(instance);
-                s_EntityInstanceMap.erase(entityID);
-            }
+            if (!s_InstantiateClass || !s_ReleaseInstance)
+                return script.Fields;
+            instance = s_InstantiateClass(identifier, script.ClassName.c_str(), static_cast<int>(ScriptInstanceFlags::None));
+            if (!instance)
+                return script.Fields;
         }
-        
-        return sc.Fields;
+        ScriptFieldMap refreshed;
+        for (const auto& description : descriptions)
+        {
+            const auto& name = description.Name;
+            if (compatible(description))
+            {
+                refreshed.emplace(name, script.Fields.at(name));
+                continue;
+            }
+            ScriptFieldInstance field;
+            field.Type = description.Type;
+            auto read = [&](auto getter, auto value)
+            {
+                if (getter(instance, name, value))
+                    field.SetValue(value);
+            };
+            switch (field.Type)
+            {
+                case ScriptFieldType::Float: read(GetFloat, 0.0f); break;
+                case ScriptFieldType::Int:
+                case ScriptFieldType::KeyCode: read(GetInt, 0); break;
+                case ScriptFieldType::Bool: read(GetBool, false); break;
+                case ScriptFieldType::Vector2: read(GetVector2, glm::vec2(0)); break;
+                case ScriptFieldType::Vector3: read(GetVector3, glm::vec3(0)); break;
+                case ScriptFieldType::Vector4: read(GetVector4, glm::vec4(0)); break;
+                case ScriptFieldType::Entity:
+                case ScriptFieldType::Button: read(GetEntityField, UUID(0)); break;
+                case ScriptFieldType::String: read(GetString, std::string{}); break;
+                default: continue;
+            }
+            refreshed.emplace(name, std::move(field));
+        }
+        if (temporary && instance)
+            s_ReleaseInstance(instance);
+        script.Fields = std::move(refreshed);
+        return script.Fields;
     }
 
     void ScriptEngine::InitInterop()
@@ -743,10 +754,8 @@ namespace Himii
         {
             const char *str = s_GetFields(instanceHandle);
             std::string result = str ? str : "";
-#ifdef WIN32
-            if (str)
-                CoTaskMemFree((LPVOID)str);
-#endif
+            if (str && s_ReleaseText)
+                s_ReleaseText(str);
             return result;
         }
         return "";
@@ -781,7 +790,7 @@ namespace Himii
     {
         if (s_GetBool && instanceHandle)
         {
-            int val;
+            int val = 0;
             bool res = s_GetBool(instanceHandle, fieldName.c_str(), &val);
             outValue = (val != 0);
             return res;
@@ -841,9 +850,8 @@ namespace Himii
             if (str)
             {
                 outValue = str;
-#ifdef WIN32
-                CoTaskMemFree((LPVOID)str);
-#endif
+                if (s_ReleaseText)
+                    s_ReleaseText(str);
                 return true;
             }
         }
@@ -954,10 +962,8 @@ namespace Himii
         {
             const char *str = s_Serialize(instanceHandle);
             std::string result = str ? str : "";
-#ifdef WIN32
-            if (str)
-                CoTaskMemFree((LPVOID)str);
-#endif
+            if (str && s_ReleaseText)
+                s_ReleaseText(str);
             return result;
         }
         return "";

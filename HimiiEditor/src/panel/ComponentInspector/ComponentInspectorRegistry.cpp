@@ -135,6 +135,30 @@ namespace Himii
                 field("Is Trigger", target.IsTrigger, before.IsTrigger, after.IsTrigger);
                 field("Layer", target.Layer, before.Layer, after.Layer);
             }
+            else if constexpr (std::is_same_v<Component, UserInterfaceLayoutComponent>)
+            {
+                field("Enabled", target.Enabled, before.Enabled, after.Enabled);
+                field("Direction", target.Direction, before.Direction, after.Direction);
+                field("Alignment", target.Alignment, before.Alignment, after.Alignment);
+                field("Padding Left", target.PaddingLeft, before.PaddingLeft, after.PaddingLeft);
+                field("Padding Right", target.PaddingRight, before.PaddingRight, after.PaddingRight);
+                field("Padding Top", target.PaddingTop, before.PaddingTop, after.PaddingTop);
+                field("Padding Bottom", target.PaddingBottom, before.PaddingBottom, after.PaddingBottom);
+                field("Spacing", target.Spacing, before.Spacing, after.Spacing);
+                field("Cell Size", target.CellSize, before.CellSize, after.CellSize);
+                field("Columns", target.Columns, before.Columns, after.Columns);
+                field("Fill Width", target.FillWidth, before.FillWidth, after.FillWidth);
+                field("Fill Height", target.FillHeight, before.FillHeight, after.FillHeight);
+            }
+            else if constexpr (std::is_same_v<Component, UserInterfaceScreenComponent>)
+            {
+                field("Screen", target.Screen, before.Screen, after.Screen);
+                field("Sort Order", target.SortOrder, before.SortOrder, after.SortOrder);
+                field("Visible", target.Visible, before.Visible, after.Visible);
+                field("Modal", target.Modal, before.Modal, after.Modal);
+            }
+            else if constexpr (std::is_same_v<Component, UserInterfaceWidgetComponent>)
+                field("Widget", target.Widget, before.Widget, after.Widget);
             else if constexpr (std::is_same_v<Component, CanvasComponent>)
             {
                 field("Scale Mode", target.ScaleMode, before.ScaleMode, after.ScaleMode);
@@ -321,6 +345,14 @@ namespace Himii
                 }
                 if (target.ClassName != after.ClassName)
                     return;
+                if (!field.state.Filter.empty())
+                {
+                    if (!field.state.Mixed.count("Class Name"))
+                        for (const auto& description : ScriptEngine::GetInspectorFields(after.ClassName))
+                            if (!description.Hidden)
+                                field.Match(description.Name);
+                    return;
+                }
                 for (const auto& [name, value] : after.Fields)
                 {
                     auto previous = before.Fields.find(name);
@@ -449,14 +481,15 @@ namespace Himii
         template<typename Component>
         bool PasteNewComponent(ComponentInspectorDrawContext& context, const std::string& name, bool apply)
         {
-            if constexpr (structural<Component>)
+            if constexpr (std::is_same_v<Component, UserInterfaceWidgetComponent>)
                 return false;
-            if constexpr (std::is_same_v<Component, CanvasComponent>)
-                if (context.targets.size() != 1 || context.scene->FindCanvasEntity())
-                    return false;
+            if constexpr (structural<Component> || std::is_same_v<Component, CanvasComponent>)
+                return false;
             constexpr bool universal = std::is_same_v<Component, ScriptComponent>
                                     || std::is_same_v<Component, SoundPlayerComponent>;
-            constexpr bool userInterface = std::is_same_v<Component, CanvasComponent>
+            constexpr bool userInterface = std::is_same_v<Component, UserInterfaceWidgetComponent>
+                                        || std::is_same_v<Component, UserInterfaceLayoutComponent>
+                                        || std::is_same_v<Component, CanvasComponent>
                                         || std::is_same_v<Component, UIImageComponent>
                                         || std::is_same_v<Component, UITextComponent>
                                         || std::is_same_v<Component, UIButtonComponent>;
@@ -465,6 +498,9 @@ namespace Himii
             {
                 if (!universal && entity.HasComponent<RectTransformComponent>() != userInterface)
                     return false;
+                if constexpr (std::is_same_v<Component, UserInterfaceLayoutComponent>)
+                    if (entity.HasComponent<UserInterfaceWidgetComponent>())
+                        return false;
                 missing |= !entity.HasComponent<Component>();
             }
             if (!apply || !missing)
@@ -492,15 +528,11 @@ namespace Himii
             if constexpr (std::is_same_v<Component, ScriptComponent>)
             {
                 const auto& script = context.entity.GetComponent<ScriptComponent>();
-                if (context.commandHistory && context.targets.size() > 1 && !script.Fields.empty()
-                    && ScriptEngine::EntityClassExists(script.ClassName))
+                if (context.commandHistory && ScriptEngine::EntityClassExists(script.ClassName))
                 {
                     for (Entity entity : context.targets)
-                    {
-                        const auto& other = entity.GetComponent<ScriptComponent>();
-                        if (other.ClassName == script.ClassName && other.Fields.empty())
+                        if (entity.GetComponent<ScriptComponent>().ClassName == script.ClassName)
                             ScriptEngine::GetScriptFieldMap(entity);
-                    }
                 }
             }
             auto& inspected = context.entity.GetComponent<Component>();
@@ -519,6 +551,19 @@ namespace Himii
                 }
                 else
                     TransferProperties(search, inspected, inspected, inspected);
+                if constexpr (std::is_same_v<Component, RectTransformComponent>)
+                {
+                    if (context.userInterfaceDocument && context.targets.size() == 1 &&
+                        context.scene->GetParentEntity(context.entity))
+                    {
+                        search.Match("Preset");
+                        const auto span = inspected.AnchorMaximum - inspected.AnchorMinimum;
+                        search.Match(span.x > 0 ? "Left" : "Position X");
+                        search.Match(span.x > 0 ? "Right" : "Width");
+                        search.Match(span.y > 0 ? "Bottom" : "Position Y");
+                        search.Match(span.y > 0 ? "Top" : "Height");
+                    }
+                }
                 if (!search.matched)
                     return;
             }
@@ -530,7 +575,8 @@ namespace Himii
             };
             visible = true;
             context.action = ComponentAction::None;
-            context.canRemove = !structural<Component>;
+            context.canRemove = !structural<Component>
+                && !(context.userInterfaceDocument && std::is_same_v<Component, CanvasComponent>);
             context.readOnly = std::is_same_v<Component, RectTransformComponent>
                     && std::any_of(context.targets.begin(), context.targets.end(),
                                    [](Entity entity) { return entity.HasComponent<CanvasComponent>(); });

@@ -138,6 +138,19 @@ namespace Himii
         void SyncEntityTransformSubtreeToPhysics(Entity entity);
         void RebuildHierarchyCache();
 
+        /// 实例标识只在当前运行场景有效，创建失败返回零。排序值较大的界面后绘制。
+        UUID CreateScreen(UUID asset, int order, bool visible, bool modal, UUID owner = 0);
+        /// 查找场景挂载点对应的实例。
+        UUID GetMountedScreen(UUID owner) const;
+        /// 读取或修改运行时显示状态。标记销毁后立即停止显示和接收输入。
+        bool GetScreenState(UUID root, int& order, bool& visible, bool& modal) const;
+        bool SetScreenState(UUID root, int order, bool visible, bool modal);
+        bool DestroyScreen(UUID root);
+        /// 区分动态生成的控件和可持久化的场景实体。
+        bool IsScreenInstanceEntity(UUID identifier) const;
+        /// 仅运行场景允许脚本创建界面。
+        bool CanCreateScreens() const { return m_RuntimeScreens; }
+
         Entity FindCanvasEntity() const;
         bool IsEntityUnderCanvas(Entity entity) const;
 
@@ -155,6 +168,29 @@ namespace Himii
             glm::vec2 Size{0.0f};
             glm::mat4 WorldTransform{1.0f};
         };
+
+        struct LayoutChild
+        {
+            UUID Identifier;
+            ResolvedRectTransform Bounds;
+        };
+
+        /// 按绘制顺序一次计算直接子控件的矩形，父矩形使用画布逻辑坐标。
+        std::vector<LayoutChild> ResolveLayoutChildren(Entity parent, const ResolvedRectTransform& bounds) const;
+        /// 返回子控件的位置和尺寸是否由父容器管理。
+        bool IsLayoutControlled(Entity child) const;
+
+        /// 预览只借用本次绘制期间有效的实体和布局，允许组合来自多个 Widget 的内容。
+        struct UserInterfacePreviewItem
+        {
+            const Entity& Target;
+            const ResolvedRectTransform& Bounds;
+        };
+
+        /// 向当前离屏目标绘制已排版的界面，不更新输入或脚本。原点位于左下角。
+        static void RenderUserInterfacePreview(const std::vector<UserInterfacePreviewItem>& items,
+                                               glm::vec2 size, glm::vec2 center, float scale,
+                                               const glm::vec4& background);
 
         CanvasLayoutContext GetCanvasLayoutContext(float targetWidth, float targetHeight) const;
         ResolvedRectTransform ResolveRectTransform(
@@ -238,11 +274,35 @@ namespace Himii
         void OnComponentAdded(Entity entity, SoundPlayerComponent &component);
         void OnComponentAdded(Entity entity, CanvasComponent &component);
 
-        void RenderUI(float viewportWidth, float viewportHeight);
+        struct ScreenInstance
+        {
+            UUID Root = 0;
+            UUID Owner = 0;
+            int Order = 0;
+            bool Visible = true;
+            bool Modal = false;
+            bool PendingDestroy = false;
+            bool PendingStart = false;
+        };
+        std::vector<ScreenInstance> m_Screens;
+        std::unordered_map<UUID, UUID> m_ScreenEntities;
+        Entity CanvasFor(Entity entity) const;
+        CanvasLayoutContext LayoutFor(Entity canvas, float width, float height) const;
+        glm::mat4 ScreenMatrixFor(Entity canvas, float width, float height) const;
+        float ScaleFor(Entity canvas, float width, float height) const;
+        bool m_RuntimeScreens = false;
+        Ref<Scene> m_ScreenPreview;
+        std::vector<uint64_t> m_PreviewSettings;
+        std::vector<ScreenInstance> VisibleScreens() const;
+        void MountScreens();
+        void UpdateScreens();
+        void ClearScreens();
+        void RenderScreens(float width, float height);
+        void RenderUI(Entity canvas, float viewportWidth, float viewportHeight);
         void PrepareUserInterfaceFonts();
-        void RenderUIElements(
+        void RenderUIElements(Entity canvas,
                 const glm::mat4& designToTargetMatrix, float targetWidth, float targetHeight);
-        Entity HitTestUserInterfaceButton(
+        Entity HitTestUserInterfaceButton(Entity canvas,
                 float targetWidth, float targetHeight, const glm::vec2 &pointerInTargetPixels) const;
         bool IsPointInsideResolvedRect(
                 const ResolvedRectTransform &resolvedRectTransform,

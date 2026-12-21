@@ -12,7 +12,8 @@ namespace Himii
             case ScriptIDEType::VSCode: return "VSCode";
             case ScriptIDEType::Rider: return "Rider";
             case ScriptIDEType::Custom: return "Custom";
-            default: return "VisualStudio";
+            case ScriptIDEType::Automatic: return "Automatic";
+            default: return "Automatic";
         }
     }
 
@@ -23,6 +24,6 @@ namespace Himii
         if (str == "VSCode") return ScriptIDEType::VSCode;
         if (str == "Rider") return ScriptIDEType::Rider;
         if (str == "Custom") return ScriptIDEType::Custom;
-        return ScriptIDEType::VisualStudio;
+        return ScriptIDEType::Automatic;
     }
 }

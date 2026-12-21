@@ -10,6 +10,7 @@
 #include "panel/ProjectSettingsPanel.h"
 #include "panel/TextureInspectorPanel.h"
 #include "panel/MaterialEditorPanel.h"
+#include "panel/UserInterfaceEditorPanel.h"
 #include "panel/FontDiagnosticsPanel.h"
 
 #include "EngineCore/Core/FileWatcher.h"
@@ -211,11 +212,10 @@ namespace Himii
         enum class GameResolutionPreset
         {
             FreeAspect = 0,
-            FullHighDefinition,
-            HighDefinition,
+            Fixed,
             Custom
         };
-        GameResolutionPreset m_GameResolutionPreset = GameResolutionPreset::FullHighDefinition;
+        GameResolutionPreset m_GameResolutionPreset = GameResolutionPreset::Fixed;
 
         int m_GizmoType = -1;
         bool m_UseWorldCoordinates = false;
@@ -229,10 +229,8 @@ namespace Himii
         float m_RotationStep = 45.0f;
         float m_ScaleStep = 0.5f;
 
-        bool m_ShowPhysicsColliders = false;
         bool m_ShowLightGizmos = true;
         bool m_ShowCameraGizmos = true;
-        bool m_ShowGrid = true;
 
         enum class SceneState {
             Edit = 0,
@@ -249,6 +247,8 @@ namespace Himii
         bool m_ShowTextureInspector = false;
 
         MaterialEditorPanel m_MaterialEditorPanel;
+        UserInterfaceEditorPanel m_UserInterfaceEditorPanel;
+        bool m_UserInterfaceSaveFailed = false;
         bool m_ShowMaterialEditor = false;
 
         FontDiagnosticsPanel m_FontDiagnosticsPanel;
@@ -274,12 +274,13 @@ namespace Himii
         FileWatcher m_ScriptFileWatcher;
         FileWatcher m_ScriptProjectFileWatcher;
         FileWatcher m_ShaderFileWatcher;
-        bool m_ScriptsDirty = false;
-        bool m_NeedsScriptRebuild = false;
+        enum class ScriptStatus { Ready, Waiting, Compiling, BuildFailed, LoadFailed };
+        ScriptStatus m_ScriptStatus = ScriptStatus::Ready;
+        float m_ScriptCompileDelay = 0.0f;
         bool m_PendingPlayAfterCompile = false;
-        bool m_ShowScriptReloadNotice = false;
-        bool m_WasScriptCompiling = false;
-        bool m_NotifyReloadAfterCompile = false;
+        bool m_FocusScriptConsole = false;
+        void DrawScriptStatus();
+        void RefreshScriptFields();
 
         Ref<Texture2D> m_IconLightGizmo, m_IconCameraGizmo;
         Ref<Texture2D> m_EngineSplashTexture;
@@ -299,7 +300,6 @@ namespace Himii
         EditorCommandHistory m_CommandHistory;
 
         bool m_GizmoTransformCaptureActive = false;
-        bool m_ShowSceneUserInterface = true;
         struct SelectionTransform
         {
             UUID Identifier = 0;

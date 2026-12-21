@@ -30,6 +30,10 @@ namespace Himii
         std::any* clipboard = nullptr;
         std::function<void(Scope<IEditorCommand>)> recordChange;
         ComponentAction action = ComponentAction::None;
+        /// 界面文档的画布由资产类型决定。
+        bool userInterfaceDocument = false;
+        AssetHandle userInterfaceAsset = 0;
+        std::function<void(AssetHandle)> requestUserInterfaceEditor;
         bool canRemove = false;
         bool canPaste = false;
         bool canPasteAsNew = false;

@@ -30,6 +30,24 @@ namespace Himii
 
         void OnImGuiRender();
 
+        /// 限制界面文档的根节点操作，并按资产隔离拖放数据。
+        void SetUserInterfaceRoot(UUID root, AssetHandle handle);
+        /// 在调用者提供的窗口内绘制实体树与属性。
+        void DrawHierarchy();
+        /// 将拖入的 Screen 挂到场景，或在当前界面中创建 Widget 引用。
+        void AcceptUserInterfaceDrop(Entity parent = {});
+        AssetHandle ConsumeUserInterfaceRequest()
+        {
+            const auto handle = m_UserInterfaceRequest;
+            m_UserInterfaceRequest = 0;
+            return handle;
+        }
+        void DrawProperties();
+        /// 保存或关闭文档前提交正在合并的属性编辑。
+        void FinishInspectorEdit();
+        /// 包括仍在拖动的属性和未离开输入框的名称编辑。
+        bool HasPendingInspectorEdit() const { return m_PendingInspectorChange || m_EditingTag; }
+
         /// 当前主选择用于 Inspector 和 Pivot。
         Entity GetSelectedEntity();
         /// 替换选择并定位到主实体，空实体清除选择。
@@ -42,6 +60,14 @@ namespace Himii
         void RestoreSelection(const std::vector<UUID> &identifiers);
         /// 将当前选中的子树作为一次删除操作。
         void DeleteSelection();
+
+        /// 将新脚本绑定到打开创建对话框时选中的实体。
+        std::function<void(const std::string&)> ConsumeScriptCreationRequest()
+        {
+            auto request = std::move(m_CreateScript);
+            m_CreateScript = {};
+            return request;
+        }
 
         /// 取出本帧请求在资源浏览器中选中的源文件。
         std::filesystem::path ConsumeRevealRequest()
@@ -91,9 +117,12 @@ namespace Himii
         void DisplayAddComponentEntry(Entity entity, const std::string &entryName, const std::string &searchFilter);
 
         void DrawEntityNode(Entity entity);
-        void DrawHierarchy();
         void BeginRename(Entity entity);
         void DrawComponents(Entity entity);
+        void DrawScriptEntries(const std::string& search);
+        void AcceptScriptDrop(const std::vector<Entity>& targets);
+        void AttachScript(const std::vector<Entity>& targets, const std::string& name);
+        std::function<void(const std::string&)> m_CreateScript;
         void DrawHierarchyRoots(bool userInterfaceEntities);
         void HandleEntityReparent(Entity draggedEntity, Entity newParentEntity);
         void DrawCreateEntityMenu(Entity parentEntity = {});
@@ -107,6 +136,10 @@ namespace Himii
 
     private:
         Ref<Scene> m_Context;
+        UUID m_UserInterfaceRoot = 0;
+        AssetHandle m_UserInterfaceAsset = 0;
+        AssetHandle m_UserInterfaceRequest = 0;
+        std::string m_EntityPayload = HierarchyEntityDragDropPayload;
         Entity m_SelectionContext;
         std::vector<Entity> m_Selection;
         std::unordered_set<uint32_t> m_SelectedHandles;
@@ -128,6 +161,7 @@ namespace Himii
         std::any m_ComponentClipboard;
         std::vector<Entity> m_InspectorTargets;
         Scope<IEditorCommand> m_PendingInspectorChange;
+        bool m_EditingTag = false;
         bool m_PrefabAuthoringEnabled = true;
 
         std::string m_TagEditStartValue;

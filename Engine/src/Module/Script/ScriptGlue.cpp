@@ -64,7 +64,9 @@ namespace Himii {
             return;
 
         Entity entity = scene->GetEntityByUUID(entityID);
-        if (entity)
+        if (scene->IsScreenInstanceEntity(entityID))
+            scene->DestroyScreen(entityID);
+        else if (entity)
             scene->DestroyEntity(entity);
     }
 
@@ -323,7 +325,8 @@ namespace Himii {
             return;
 
         Entity parentEntity = parentEntityID != 0 ? scene->GetEntityByUUID(parentEntityID) : Entity{};
-        scene->SetEntityParent(childEntity, parentEntity, keepWorldPosition != 0);
+        if (!scene->IsScreenInstanceEntity(childEntityID) && !scene->IsScreenInstanceEntity(parentEntityID))
+            scene->SetEntityParent(childEntity, parentEntity, keepWorldPosition != 0);
     }
 
     static int Entity_GetChildCount(uint64_t entityID)
@@ -1893,6 +1896,78 @@ namespace Himii {
         return instantiatedEntity.GetUUID();
     }
 
+    static uint64_t Screen_Create(const char* path, int order, uint8_t visible, uint8_t modal)
+    {
+        Scene* scene = ScriptEngine::GetSceneContext();
+        auto manager = ResourceSystem::GetAssetManager();
+        if (!scene || !scene->CanCreateScreens() || !manager || !path || !*path)
+            return 0;
+        try
+        {
+            const auto relative = std::filesystem::u8path(path).lexically_normal();
+            if (relative.has_root_path() || relative.empty() || *relative.begin() == ".."
+                || AssetManager::GetAssetTypeFromExtension(relative.extension().u8string()) != AssetType::UserInterface)
+                return 0;
+            const auto handle = manager->FindAssetHandleByFilePath(relative);
+            return scene->CreateScreen(handle, order, visible != 0, modal != 0);
+        }
+        catch (const std::exception& exception)
+        {
+            HIMII_CORE_ERROR("Cannot create screen: {0}", exception.what());
+            return 0;
+        }
+    }
+
+    static uint64_t Screen_Mounted(uint64_t owner)
+    {
+        Scene* scene = ScriptEngine::GetSceneContext();
+        return scene ? static_cast<uint64_t>(scene->GetMountedScreen(owner)) : 0;
+    }
+
+    static uint8_t Screen_Read(uint64_t root, int* order, uint8_t* visible, uint8_t* modal)
+    {
+        Scene* scene = ScriptEngine::GetSceneContext();
+        bool shown = false, blocking = false;
+        *order = 0;
+        const bool valid = scene && scene->GetScreenState(root, *order, shown, blocking);
+        *visible = shown;
+        *modal = blocking;
+        return valid;
+    }
+
+    static uint8_t Screen_Write(uint64_t root, int order, uint8_t visible, uint8_t modal)
+    {
+        Scene* scene = ScriptEngine::GetSceneContext();
+        return scene && scene->SetScreenState(root, order, visible != 0, modal != 0);
+    }
+
+    static uint8_t Screen_Destroy(uint64_t root)
+    {
+        Scene* scene = ScriptEngine::GetSceneContext();
+        return scene && scene->DestroyScreen(root);
+    }
+
+    static uint64_t Screen_Find(uint64_t root, const char* name)
+    {
+        Scene* scene = ScriptEngine::GetSceneContext();
+        int order;
+        bool visible, modal;
+        if (!scene || !name || !scene->GetScreenState(root, order, visible, modal))
+            return 0;
+        std::vector<UUID> pending{root};
+        for (size_t index = 0; index < pending.size(); ++index)
+        {
+            Entity entity = scene->GetEntityByUUID(pending[index]);
+            if (!entity)
+                continue;
+            if (entity.GetName() == name)
+                return entity.GetUUID();
+            const auto& children = scene->GetEntityChildren(entity);
+            pending.insert(pending.end(), children.begin(), children.end());
+        }
+        return 0;
+    }
+
     ScriptEngineData ScriptGlue::GetNativeFunctions()
     {
         ScriptEngineData data;
@@ -2053,6 +2128,12 @@ namespace Himii {
         data.FontAsset_PreloadCharacters = (void *)&FontAsset_PreloadCharacters;
         data.FontAsset_PreloadTextAsync = (void *)&FontAsset_PreloadTextAsync;
         data.FontAsset_WaitForPendingGenerations = (void *)&FontAsset_WaitForPendingGenerations;
+        data.Screen_Create = (void *)&Screen_Create;
+        data.Screen_Mounted = (void *)&Screen_Mounted;
+        data.Screen_Read = (void *)&Screen_Read;
+        data.Screen_Write = (void *)&Screen_Write;
+        data.Screen_Destroy = (void *)&Screen_Destroy;
+        data.Screen_Find = (void *)&Screen_Find;
 
         return data;
     }

@@ -23,7 +23,8 @@ namespace Himii {
         Mesh,
         Material,
         Shader,
-        EnvironmentMap
+        EnvironmentMap,
+        UserInterface
     };
 
     class Asset {
@@ -38,6 +39,7 @@ namespace Himii {
         {
             switch (type)
             {
+                case AssetType::UserInterface:   return "UserInterface";
                 case AssetType::None:            return "None";
                 case AssetType::Scene:           return "Scene";
                 case AssetType::Texture2D:       return "Texture2D";
@@ -58,6 +60,7 @@ namespace Himii {
 
         static AssetType AssetTypeFromString(const std::string &assetType)
         {
+            if (assetType == "UserInterface")   return AssetType::UserInterface;
             if (assetType == "None")            return AssetType::None;
             if (assetType == "Scene")           return AssetType::Scene;
             if (assetType == "Texture2D")       return AssetType::Texture2D;

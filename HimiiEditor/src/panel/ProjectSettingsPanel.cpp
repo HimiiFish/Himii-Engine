@@ -1,179 +1,151 @@
 #include "Hepch.h"
 #include "ProjectSettingsPanel.h"
+#include "SettingsLayout.h"
 #include "Project/Project.h"
-#include "EngineCore/Utils/PlatformUtils.h"
-#include "Module/Script/ScriptIDE.h"
-
-#include <imgui.h>
-#include <cstring>
-#include <cstdio>
 
 namespace Himii
 {
-    static const char* kProjectIDELabels[] = { "Use Editor Default", "Visual Studio", "VS Code", "Rider", "Custom" };
-    static const ScriptIDEType kProjectIDEValues[] = {
-        ScriptIDEType::Inherit, ScriptIDEType::VisualStudio, ScriptIDEType::VSCode,
-        ScriptIDEType::Rider, ScriptIDEType::Custom
-    };
-
-    void ProjectSettingsPanel::SyncFromProject()
+    namespace
     {
-        if (!Project::GetActive())
-            return;
-
-        const auto& config = Project::GetConfig();
-        m_TempIDEOverride = config.ScriptIDEOverride;
-        strncpy(m_TempCustomPath, config.CustomScriptIDEPath.c_str(), sizeof(m_TempCustomPath) - 1);
-        strncpy(m_TempCustomArgs, config.CustomScriptIDEArguments.c_str(), sizeof(m_TempCustomArgs) - 1);
-        m_TempPhysics2DLayers = config.Physics2DLayers;
-        m_TempSortingLayers = config.SortingLayers;
-    }
-
-    void ProjectSettingsPanel::ApplyToProject()
-    {
-        if (!Project::GetActive())
-            return;
-
-        auto& config = Project::GetConfig();
-        config.ScriptIDEOverride = m_TempIDEOverride;
-        config.CustomScriptIDEPath = m_TempCustomPath;
-        config.CustomScriptIDEArguments = m_TempCustomArgs;
-        config.Physics2DLayers = m_TempPhysics2DLayers;
-        config.SortingLayers = m_TempSortingLayers;
-    }
-
-    void ProjectSettingsPanel::OnImGuiRender(bool* pOpen)
-    {
-        if (!Project::GetActive())
-            return;
-
-        if (ImGui::IsWindowAppearing() || !m_Initialized)
+        std::string LayerKeywords(const std::vector<std::string>& names, size_t offset, size_t count)
         {
-            SyncFromProject();
-            m_Initialized = true;
+            std::string keywords = "Layer names";
+            for (size_t index = 0; index < count; ++index)
+                keywords += " Layer " + std::to_string(index) + " " + names[offset + index];
+            return keywords;
         }
 
-        ImGui::SetNextWindowSize(ImVec2(560, 640), ImGuiCond_FirstUseEver);
-        if (!ImGui::Begin("Project Settings", pOpen))
+        template<typename Layers>
+        void DrawLayerNames(Layers& layers, const char* search, const char* category,
+                            const std::string* searchNames)
         {
-            ImGui::End();
-            return;
-        }
-
-        ImGui::Text("Script IDE (Project Override)");
-        ImGui::Separator();
-
-        int currentType = 0;
-        for (int i = 0; i < 5; ++i)
-        {
-            if (kProjectIDEValues[i] == m_TempIDEOverride)
+            static const Layers defaults;
+            DrawInspectorSectionHeader("Layer Names");
+            for (size_t index = 0; index < layers.LayerNames.size(); ++index)
             {
-                currentType = i;
-                break;
+                auto& name = layers.LayerNames[index];
+                const std::string label = "Layer " + std::to_string(index);
+                if (SettingsLayout::Matches(category, search) || SettingsLayout::Matches(label + " " + searchNames[index], search))
+                    DrawPropertyRow(label.c_str(), [&]()
+                    {
+                        ImGui::SetNextItemWidth(-1);
+                        SettingsLayout::EditText(name);
+                    }, nullptr, name != defaults.LayerNames[index], [&]() { name = defaults.LayerNames[index]; });
             }
         }
 
-        if (ImGui::Combo("Script IDE", &currentType, kProjectIDELabels, 5))
-            m_TempIDEOverride = kProjectIDEValues[currentType];
-
-        if (m_TempIDEOverride == ScriptIDEType::Custom)
+        void DrawCollisionMatrix(Physics2DLayerSettings& layers)
         {
-            ImGui::InputText("Executable", m_TempCustomPath, sizeof(m_TempCustomPath));
-            ImGui::SameLine();
-            if (ImGui::Button("Browse##ProjIDE"))
-            {
-                std::string path = FileDialog::OpenFile("Executable (*.exe)\0*.exe\0");
-                if (!path.empty())
-                    strncpy(m_TempCustomPath, path.c_str(), sizeof(m_TempCustomPath) - 1);
-            }
-
-            ImGui::InputText("Arguments", m_TempCustomArgs, sizeof(m_TempCustomArgs));
-            ImGui::TextDisabled("Leave empty to use editor default arguments.");
-            ImGui::TextDisabled("Placeholders: {ProjectDir} {Solution} {File} {ProjectName}");
-        }
-
-        ImGui::Separator();
-        ImGui::Text("Physics 2D Layers");
-        ImGui::Separator();
-
-        for (int layerIndex = 0; layerIndex < Physics2DLayerCount; ++layerIndex)
-        {
-            ImGui::PushID(layerIndex);
-            char layerNameBuffer[64];
-            strncpy(layerNameBuffer, m_TempPhysics2DLayers.LayerNames[layerIndex].c_str(), sizeof(layerNameBuffer) - 1);
-            layerNameBuffer[sizeof(layerNameBuffer) - 1] = '\0';
-
-            ImGui::Text("Layer %d", layerIndex);
-            ImGui::SameLine(80.0f);
-            ImGui::SetNextItemWidth(-1);
-            if (ImGui::InputText("##LayerName", layerNameBuffer, sizeof(layerNameBuffer)))
-                m_TempPhysics2DLayers.LayerNames[layerIndex] = layerNameBuffer;
-            ImGui::PopID();
-        }
-
-        ImGui::Spacing();
-        ImGui::Text("Collision Matrix");
-        if (ImGui::BeginTable("Physics2DCollisionMatrix", Physics2DLayerCount + 1,
-                               ImGuiTableFlags_Borders | ImGuiTableFlags_SizingFixedFit))
-        {
-            ImGui::TableSetupColumn("Layer", ImGuiTableColumnFlags_WidthFixed, 72.0f);
+            DrawInspectorSectionHeader("Collision Matrix");
+            ImGui::TextWrapped("Checked pairs can collide. Hover over a cell to see both layer names.");
+            const float cell = ImGui::GetFrameHeight() + ImGui::GetStyle().CellPadding.x * 2;
+            const float width = std::max(7 * ImGui::GetFontSize(), ImGui::GetContentRegionAvail().x - Physics2DLayerCount * cell);
+            if (!ImGui::BeginTable("##Pairs", Physics2DLayerCount + 1,
+                ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInner | ImGuiTableFlags_ScrollX |
+                ImGuiTableFlags_SizingFixedFit, {0, 0}))
+                return;
+            ImGui::TableSetupScrollFreeze(1, 1);
+            ImGui::TableSetupColumn("Layer", ImGuiTableColumnFlags_WidthFixed, width - 2 * ImGui::GetStyle().CellPadding.x);
             for (int column = 0; column < Physics2DLayerCount; ++column)
-            {
-                char columnHeader[16];
-                snprintf(columnHeader, sizeof(columnHeader), "%d", column);
-                ImGui::TableSetupColumn(columnHeader, ImGuiTableColumnFlags_WidthFixed, 24.0f);
-            }
+                ImGui::TableSetupColumn(std::to_string(column).c_str(), ImGuiTableColumnFlags_WidthFixed, ImGui::GetFrameHeight());
             ImGui::TableHeadersRow();
-
             for (int row = 0; row < Physics2DLayerCount; ++row)
             {
                 ImGui::TableNextRow();
                 ImGui::TableSetColumnIndex(0);
-                ImGui::Text("%d", row);
-
-                for (int column = 0; column < Physics2DLayerCount; ++column)
+                ImGui::AlignTextToFramePadding();
+                ImGui::Text("%d   %s", row, layers.LayerNames[row].c_str());
+                DrawInspectorTooltipIfHovered(layers.LayerNames[row].c_str());
+                for (int column = 0; column <= row; ++column)
                 {
                     ImGui::TableSetColumnIndex(column + 1);
                     ImGui::PushID(row * Physics2DLayerCount + column);
-                    bool canCollide = m_TempPhysics2DLayers.CollisionMatrix[row][column];
-                    if (ImGui::Checkbox("##Collide", &canCollide))
-                    {
-                        m_TempPhysics2DLayers.CollisionMatrix[row][column] = canCollide;
-                        m_TempPhysics2DLayers.CollisionMatrix[column][row] = canCollide;
-                    }
+                    auto& enabled = layers.CollisionMatrix[row][column];
+                    if (ImGui::Checkbox("##Pair", &enabled))
+                        layers.CollisionMatrix[column][row] = enabled;
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%d  %s  /  %d  %s", row, layers.LayerNames[row].c_str(),
+                                          column, layers.LayerNames[column].c_str());
                     ImGui::PopID();
                 }
             }
             ImGui::EndTable();
         }
+    }
 
-        ImGui::Spacing();
-        ImGui::Text("Sorting Layers");
-        ImGui::TextDisabled("Lower index draws first (behind). Reorder by renaming only; index is the layer ID.");
-        ImGui::Separator();
-
-        for (int layerIndex = 0; layerIndex < SortingLayerCount; ++layerIndex)
+    void ProjectSettingsPanel::DrawGeneral()
+    {
+        auto& project = Project::GetConfig();
+        DrawInspectorSectionHeader("Project Details");
+        DrawReadOnlyTextControl("Project Name", project.Name.c_str());
+        DrawReadOnlyTextControl("Project Type", project.Is2D ? "2D" : "3D");
+        DrawReadOnlyTextControl("Asset Directory", project.AssetDirectory.generic_u8string().c_str());
+        DrawInspectorSectionHeader("Startup");
+        auto& start = project.StartScene;
+        DrawPropertyRow("Start Scene", [&]()
         {
-            ImGui::PushID(1000 + layerIndex);
-            char layerNameBuffer[64];
-            strncpy(layerNameBuffer, m_TempSortingLayers.LayerNames[layerIndex].c_str(), sizeof(layerNameBuffer) - 1);
-            layerNameBuffer[sizeof(layerNameBuffer) - 1] = '\0';
-
-            ImGui::Text("Layer %d", layerIndex);
-            ImGui::SameLine(80.0f);
             ImGui::SetNextItemWidth(-1);
-            if (ImGui::InputText("##SortingLayerName", layerNameBuffer, sizeof(layerNameBuffer)))
-                m_TempSortingLayers.LayerNames[layerIndex] = layerNameBuffer;
-            ImGui::PopID();
+            if (!ImGui::BeginCombo("##Scene", start.empty() ? "Choose a scene" : start.generic_u8string().c_str()))
+                return;
+            if (ImGui::IsWindowAppearing())
+            {
+                m_Scenes.clear();
+                const auto root = Project::GetAssetDirectory();
+                std::error_code error;
+                for (std::filesystem::recursive_directory_iterator iterator(root,
+                    std::filesystem::directory_options::skip_permission_denied, error), end;
+                    !error && iterator != end; iterator.increment(error))
+                {
+                    const auto& path = iterator->path();
+                    if (AssetManager::GetAssetTypeFromExtension(path.extension().u8string()) == AssetType::Scene
+                        && !iterator->is_symlink(error) && iterator->is_regular_file(error))
+                        m_Scenes.push_back(path.lexically_relative(root));
+                }
+                std::sort(m_Scenes.begin(), m_Scenes.end());
+            }
+            if (m_Scenes.empty())
+                ImGui::TextDisabled("No scenes found in the asset directory.");
+            for (const auto& path : m_Scenes)
+                if (ImGui::Selectable(path.generic_u8string().c_str(), path == start))
+                    start = path;
+            ImGui::EndCombo();
+        }, "Loaded when opening the project and launching the game.");
+        std::error_code error;
+        if (start.empty() || !std::filesystem::is_regular_file(Project::GetAssetFileSystemPath(start), error))
+            ImGui::TextWrapped("Choose an existing start scene before building.");
+        else
+            ImGui::TextDisabled("Used when opening the project and launching the game.");
+    }
+
+    void ProjectSettingsPanel::OnImGuiRender(bool* open, const std::filesystem::path& projectFile)
+    {
+        if (!Project::GetActive())
+            return;
+        auto& project = Project::GetConfig();
+        // 编辑命中的层名时保持搜索结果稳定，避免输入一部分后控件消失。
+        if (m_SearchNames.empty() || !ImGui::IsAnyItemActive())
+        {
+            const auto& physics = project.Physics2DLayers.LayerNames;
+            const auto& sorting = project.SortingLayers.LayerNames;
+            m_SearchNames.assign(physics.begin(), physics.end());
+            m_SearchNames.insert(m_SearchNames.end(), sorting.begin(), sorting.end());
         }
-
-        ImGui::Separator();
-        if (ImGui::Button("Apply"))
-            ApplyToProject();
-
-        ImGui::SameLine();
-        ImGui::TextDisabled("(Use File -> Save Project to persist)");
-
-        ImGui::End();
+        const auto physicsKeywords = LayerKeywords(m_SearchNames, 0, Physics2DLayerCount);
+        SettingsLayout::Draw("Project Settings", open, "Shared project settings", m_Page, m_Search, {
+            {"Project", "General", "Project Details Project Name Project Type Asset Directory Startup Start Scene " +
+                project.StartScene.generic_u8string(), [this]() { DrawGeneral(); }},
+            {"Physics 2D", "Physics Layers", physicsKeywords, [&]()
+            {
+                DrawLayerNames(project.Physics2DLayers, m_Search, "Physics 2D Physics Layers Layer names", m_SearchNames.data());
+            }},
+            {"Physics 2D", "Collision Matrix", "Collision pairs " + physicsKeywords,
+                [&]() { DrawCollisionMatrix(project.Physics2DLayers); }},
+            {"Rendering", "Sorting Layers", LayerKeywords(m_SearchNames, Physics2DLayerCount, SortingLayerCount), [&]()
+            {
+                ImGui::TextWrapped("Lower layers draw first. Renaming a layer keeps its position.");
+                DrawLayerNames(project.SortingLayers, m_Search, "Rendering Sorting Layers Layer names",
+                               m_SearchNames.data() + Physics2DLayerCount);
+            }}
+        }, "Save Project", m_Status, [&]() { return Project::SaveActive(projectFile); }, !projectFile.empty());
     }
 }

@@ -4,6 +4,7 @@
 
 #include <array>
 #include <map>
+#include <vector>
 
 namespace Himii
 {
@@ -45,6 +46,7 @@ namespace Himii
         uint64_t m_BuildRevision = 0;
         int m_ExitCode = -1;
         std::string m_Output;
+        std::vector<size_t> m_OutputLines;
         std::string m_ProjectStages;
         std::string m_LastStage;
         float m_DetailHeight = 110.0f;

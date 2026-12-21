@@ -349,7 +349,46 @@ namespace Himii
     enum class CanvasScaleMode
     {
         ConstantPixelSize = 0,
-        ScaleWithScreenSize = 1
+        ScaleWithScreenSize = 1,
+        /// 逻辑画布完整包含参考区域，宽高比不同时在一轴上扩展。
+        Expand = 2,
+        /// 参考区域铺满目标，超出屏幕的内容会被裁剪。
+        Shrink = 3
+    };
+
+    /// 场景挂载的界面模板。实例和交互状态归运行中的场景管理。
+    struct UserInterfaceScreenComponent
+    {
+        AssetHandle Screen = 0;
+        int SortOrder = 0;
+        bool Visible = true;
+        bool Modal = false;
+    };
+
+    /// 引用节点的矩形决定嵌套控件占用的区域。
+    struct UserInterfaceWidgetComponent
+    {
+        AssetHandle Widget = 0;
+    };
+
+    /// 按层级顺序排列直接子节点。布局结果只写入矩形缓存。
+    struct UserInterfaceLayoutComponent
+    {
+        enum DirectionType { Horizontal, Vertical, Grid };
+        bool Enabled{true};
+        int Direction{0};
+        /// 从左上到右下按行排列的九个对齐位置。
+        int Alignment{0};
+        float PaddingLeft{0};
+        float PaddingRight{0};
+        float PaddingTop{0};
+        float PaddingBottom{0};
+        glm::vec2 Spacing{8.0f};
+        glm::vec2 CellSize{100.0f};
+        /// 零表示根据可用宽度计算列数。
+        int Columns{0};
+        bool FillWidth{false};
+        bool FillHeight{false};
     };
 
     struct CanvasComponent {

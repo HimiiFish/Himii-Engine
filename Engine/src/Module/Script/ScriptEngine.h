@@ -4,6 +4,9 @@
 #include <filesystem>
 #include <string>
 #include <map>
+#include <vector>
+#include <functional>
+#include <limits>
 #include <unordered_map>
 #include "glm/glm.hpp"
 
@@ -45,11 +48,26 @@ namespace Himii {
         InvokeOnCreate = 1
     };
 
+    /// 从当前程序集读取的字段说明，不写入场景。非有限的上下界表示未指定。
+    struct ScriptInspectorField
+    {
+        std::string Name, Header, Tooltip;
+        ScriptFieldType Type = ScriptFieldType::None;
+        float Minimum = std::numeric_limits<float>::quiet_NaN();
+        float Maximum = std::numeric_limits<float>::quiet_NaN();
+        float Space = 0;
+        int Lines = 0;
+        bool Hidden = false;
+        bool ReadOnly = false;
+    };
+
+    enum class ScriptReloadResult { Success, BuildFailed, LoadFailed, Superseded };
+
     struct ScriptFieldInstance
     {
         ScriptFieldType Type = ScriptFieldType::None;
 
-        uint8_t m_Buffer[16];
+        uint8_t m_Buffer[16]{};
 
         std::string StringValue;
 
@@ -57,7 +75,9 @@ namespace Himii {
         T GetValue() const
         {
             static_assert(sizeof(T) <= 16, "Type too large!");
-            return *(const T*)m_Buffer;
+            T value{};
+            std::memcpy(&value, m_Buffer, sizeof(T));
+            return value;
         }
 
         template<typename T>
@@ -97,7 +117,11 @@ namespace Himii {
 		static void Shutdown();
 
 		static void LoadAssembly(const std::filesystem::path& filepath);
-        static bool RequestCompileAndReload(const std::filesystem::path &projectPath);
+        /// 在主线程报告最终结果。项目切换或仍有更新的编译请求时跳过本轮加载。
+        static bool RequestCompileAndReload(const std::filesystem::path& projectPath,
+                std::function<void(ScriptReloadResult)> completed = {}, std::function<bool()> stillCurrent = {});
+        /// 按托管声明顺序返回字段。引用仅在当前程序集有效期内可用。
+        static const std::vector<ScriptInspectorField>& GetInspectorFields(const std::string& className);
         static std::filesystem::path GetGameAssemblyDllPath();
 		static bool LoadAppAssembly(const std::filesystem::path& filepath);
 
@@ -109,7 +133,11 @@ namespace Himii {
         static void OnFixedUpdateScript(Entity entity, Timestep ts);
         static float GetScriptDeltaTime();
 
-		static bool EntityClassExists(const std::string &fullClassName);
+        /// 当前加载的游戏程序集中的可实例化实体类型，使用完整名称。
+        static const std::vector<std::string>& GetEntityClassNames();
+        /// 托管脚本接口是否已经就绪。
+        static bool IsCoreLoaded();
+        static bool EntityClassExists(const std::string &fullClassName);
 
         static void* InstantiateClass(UUID entityID, const std::string& className,
                                       ScriptInstanceFlags flags = ScriptInstanceFlags::InvokeOnCreate);
@@ -155,6 +183,8 @@ namespace Himii {
         static void OnPointerEvent(Entity entity, ScriptPointerEventType eventType);
 
         static void InvokeButtonOnClick(UUID entityIdentifier);
+        /// 释放已从运行场景移除的脚本及其托管句柄。
+        static void ReleaseEntityInstance(UUID identifier);
         static void ClearButtonOnClick(UUID entityIdentifier);
 
         static void* GetEntityScriptInstance(UUID entityID);

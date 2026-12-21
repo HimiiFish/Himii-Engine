@@ -143,6 +143,12 @@ namespace Himii
 
         if (auto *identifierComponent = m_Registry.try_get<IDComponent>(entityHandle))
         {
+            if (m_ScreenEntities.erase(identifierComponent->ID))
+            {
+                ScriptEngine::ReleaseEntityInstance(identifierComponent->ID);
+                if (entity.HasComponent<SoundPlayerComponent>())
+                    SoundPlayerUtility::Stop(entity.GetComponent<SoundPlayerComponent>());
+            }
             ScriptEngine::ClearButtonOnClick(identifierComponent->ID);
             auto identifierIterator = m_EntityMap.find(identifierComponent->ID);
             if (identifierIterator != m_EntityMap.end())
@@ -179,6 +185,9 @@ namespace Himii
 
     void Scene::OnRuntimeStart()
     {
+        m_ScreenPreview.reset();
+        MountScreens();
+        m_RuntimeScreens = true;
         ScriptEngine::OnRuntimeStart(this);
         GetWorldModuleRegistry().RuntimeStartAll();
 
@@ -191,19 +200,25 @@ namespace Himii
             }
         }
         {
-            auto view = m_Registry.view<ScriptComponent>();
-            for (auto e: view)
+            // OnCreate 中可动态创建界面，新实例由下一次界面更新单独初始化。
+            std::vector<UUID> scripts;
+            std::vector<UUID> sounds;
+            for (auto handle : m_Registry.view<ScriptComponent>())
+                scripts.push_back(m_Registry.get<IDComponent>(handle).ID);
+            for (auto handle : m_Registry.view<SoundPlayerComponent>())
+                sounds.push_back(m_Registry.get<IDComponent>(handle).ID);
+            for (UUID identifier : scripts)
             {
-                Entity entity = {e, this};
-                ScriptEngine::OnCreateEntity(entity);
+                Entity entity = GetEntityByUUID(identifier);
+                if (entity && entity.HasComponent<ScriptComponent>())
+                    ScriptEngine::OnCreateEntity(entity);
             }
-        }
-
-        {
-            auto soundView = m_Registry.view<SoundPlayerComponent>();
-            for (auto entityHandle : soundView)
+            for (UUID identifier : sounds)
             {
-                auto& soundPlayer = soundView.get<SoundPlayerComponent>(entityHandle);
+                Entity entity = GetEntityByUUID(identifier);
+                if (!entity || !entity.HasComponent<SoundPlayerComponent>())
+                    continue;
+                auto& soundPlayer = entity.GetComponent<SoundPlayerComponent>();
                 soundPlayer.RuntimeVoiceHandle = AudioEngine::InvalidVoiceHandle;
                 soundPlayer.RuntimePaused = false;
                 if (soundPlayer.PlayOnStart)
@@ -226,7 +241,9 @@ namespace Himii
     {
         SoundPlayerUtility::StopAllPlayersInScene(this);
         GetWorldModuleRegistry().RuntimeStopAll();
+        m_RuntimeScreens = false;
         ScriptEngine::OnRuntimeStop();
+        ClearScreens();
     }
 
     void Scene::AwakenInstantiatedSubtree(Entity rootEntity)
@@ -531,7 +548,7 @@ namespace Himii
         for (auto entity: view)
         {
             const TagComponent &tc = view.get<TagComponent>(entity);
-            if (tc.Tag == name)
+            if (tc.Tag == name && !IsScreenInstanceEntity(m_Registry.get<IDComponent>(entity).ID))
                 return Entity{entity, this};
         }
         return {};

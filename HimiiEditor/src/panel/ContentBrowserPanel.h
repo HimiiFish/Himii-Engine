@@ -19,6 +19,8 @@ namespace Himii
 
         void OnImGuiRender();
 
+        /// 使用当前资源目录打开脚本创建对话框，成功后通知发起方绑定新类型。
+        void RequestScriptCreation(std::function<void(const std::string&)> onCreated);
         void Refresh();
         /// 将浏览器切换到指定资源所在的目录并选中该文件，不打开资源编辑器。
         void RevealAsset(const std::filesystem::path& path);
@@ -28,6 +30,11 @@ namespace Himii
         void SetOnAssetRenamed(std::function<void(const std::filesystem::path&, const std::filesystem::path&)> callback)
         {
             m_OnAssetRenamed = std::move(callback);
+        }
+        /// 仅在文件和类声明都已改名时通知当前场景更新绑定。
+        void SetOnScriptRenamed(std::function<void(const std::string&, const std::string&)> callback)
+        {
+            m_OnScriptRenamed = std::move(callback);
         }
         void SetOnScriptChanged(std::function<void()> callback) { m_OnScriptChanged = std::move(callback); }
         void SetPrefabDropEnabled(bool enabled) { m_PrefabDropEnabled = enabled; }
@@ -61,6 +68,14 @@ namespace Himii
             return handle;
         }
 
+        /// 取出本帧双击的界面资产，打开后按资源标识跟随重命名。
+        AssetHandle ConsumeUserInterfaceRequest()
+        {
+            AssetHandle handle = m_UserInterfaceRequest;
+            m_UserInterfaceRequest = 0;
+            return handle;
+        }
+
         AssetHandle GetMaterialEditorRequest()
         {
             AssetHandle handle = m_MaterialEditorRequest;
@@ -82,6 +97,8 @@ namespace Himii
             Folder,
             CSharpScript,
             Scene,
+            Screen,
+            Widget,
             Material,
             Shader,
             ParticleEmitter,
@@ -179,6 +196,8 @@ namespace Himii
         bool m_RefreshEntries = true;
         bool m_RefreshPreviews = false;
         std::filesystem::path m_PendingReveal;
+        std::function<void(const std::string&)> m_OnScriptCreated;
+        std::function<void(const std::string&, const std::string&)> m_OnScriptRenamed;
         bool m_ScrollToTop = false;
         double m_NextRefresh = 0;
         std::unordered_map<uint64_t, std::array<float, 64>> m_Waveforms;
@@ -187,6 +206,7 @@ namespace Himii
         bool m_ScrollToSelectedItem = false;
 
         AssetHandle m_TextureInspectorRequest = 0;
+        AssetHandle m_UserInterfaceRequest = 0;
         AssetHandle m_MaterialEditorRequest = 0;
         std::filesystem::path m_AnimationEditorRequest;
         std::filesystem::path m_SceneOpenRequest;

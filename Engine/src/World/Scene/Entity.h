@@ -18,7 +18,8 @@ namespace Himii
         using ValueComponents = entt::type_list<
                 SpriteRendererComponent, CircleRendererComponent, CameraComponent, ScriptComponent,
                 MeshComponent, LightComponent, EnvironmentComponent, TilemapComponent,
-                TilemapCollider2DComponent, UIImageComponent, UITextComponent>;
+                TilemapCollider2DComponent, UIImageComponent, UITextComponent,
+                UserInterfaceScreenComponent, UserInterfaceWidgetComponent, UserInterfaceLayoutComponent>;
         // 这些组件必须在 Scene.cpp 提供对应的运行时状态重置函数。
         using StatefulComponents = entt::type_list<
                 TransformComponent, RectTransformComponent, NativeScriptComponent, Rigidbody2DComponent,

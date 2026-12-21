@@ -5,6 +5,25 @@ namespace HimiiEngine
 {
     public static class InternalCalls
     {
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate ulong ScreenCreateDelegate([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int order, byte visible, byte modal);
+        internal static ScreenCreateDelegate Screen_Create = null!;
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate ulong ScreenMountedDelegate(ulong owner);
+        internal static ScreenMountedDelegate Screen_Mounted = null!;
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate byte ScreenReadDelegate(ulong root, out int order, out byte visible, out byte modal);
+        internal static ScreenReadDelegate Screen_Read = null!;
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate byte ScreenWriteDelegate(ulong root, int order, byte visible, byte modal);
+        internal static ScreenWriteDelegate Screen_Write = null!;
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate byte ScreenDestroyDelegate(ulong root);
+        internal static ScreenDestroyDelegate Screen_Destroy = null!;
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate ulong ScreenFindDelegate(ulong root, [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+        internal static ScreenFindDelegate Screen_Find = null!;
+
         // delegate definitions
         internal delegate void LogFuncDelegate(int level, IntPtr msg);
 
@@ -509,6 +528,12 @@ namespace HimiiEngine
             CircleCollider2D_GetLayer = Marshal.GetDelegateForFunctionPointer<Collider2DGetIntDelegate>(funcs.CircleCollider2D_GetLayer);
             CircleCollider2D_SetLayer = Marshal.GetDelegateForFunctionPointer<Collider2DSetIntDelegate>(funcs.CircleCollider2D_SetLayer);
 
+            Screen_Create = Marshal.GetDelegateForFunctionPointer<ScreenCreateDelegate>(funcs.Screen_Create);
+            Screen_Mounted = Marshal.GetDelegateForFunctionPointer<ScreenMountedDelegate>(funcs.Screen_Mounted);
+            Screen_Read = Marshal.GetDelegateForFunctionPointer<ScreenReadDelegate>(funcs.Screen_Read);
+            Screen_Write = Marshal.GetDelegateForFunctionPointer<ScreenWriteDelegate>(funcs.Screen_Write);
+            Screen_Destroy = Marshal.GetDelegateForFunctionPointer<ScreenDestroyDelegate>(funcs.Screen_Destroy);
+            Screen_Find = Marshal.GetDelegateForFunctionPointer<ScreenFindDelegate>(funcs.Screen_Find);
             Console.WriteLine("[C#] InternalCalls initialized.");
         }
     }

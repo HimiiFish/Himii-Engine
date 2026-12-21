@@ -1,6 +1,6 @@
 project(HimiiEditor)
 
-file(GLOB_RECURSE SOURCES "./src/*.cpp")
+file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "./src/*.cpp")
 
 file(GLOB_RECURSE HEADERS "./src/*.h")
 

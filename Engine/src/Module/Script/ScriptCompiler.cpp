@@ -1,5 +1,6 @@
 #include "Hepch.h"
 #include "ScriptCompiler.h"
+#include "EngineCore/Utils/PlatformUtils.h"
 #include "EngineCore/Core/ConsoleLog.h"
 
 #include <atomic>
@@ -9,13 +10,6 @@
 #include <sstream>
 #include <thread>
 #include <vector>
-
-#ifdef _WIN32
-#include <Windows.h>
-#include <stdlib.h>
-#else
-#include <stdlib.h>
-#endif
 
 namespace Himii
 {
@@ -72,26 +66,16 @@ namespace Himii
 
                 std::string file;
                 int number = 0;
-                const auto close = line.rfind(')', diagnostic);
-                if (close != std::string::npos)
+                if (ScriptCompiler::ParseLocation(std::string_view(line).substr(0, diagnostic), file, number))
                 {
-                    const auto open = line.rfind('(', close);
-                    if (open != std::string::npos && open > 0)
+                    try
                     {
-                        const auto parsed = std::from_chars(line.data() + open + 1, line.data() + close, number);
-                        if (parsed.ec == std::errc{} && number > 0 && (*parsed.ptr == ',' || *parsed.ptr == ')'))
-                        {
-                            try
-                            {
-                                const auto path = std::filesystem::u8path(line.substr(0, open));
-                                file = (projectPath.parent_path() / path).lexically_normal().u8string();
-                            }
-                            catch (const std::filesystem::filesystem_error&)
-                            {
-                                // 编译器输出编码与文件系统不一致时，保留整行诊断。
-                                number = 0;
-                            }
-                        }
+                        file = (projectPath.parent_path() / std::filesystem::u8path(file)).lexically_normal().u8string();
+                    }
+                    catch (const std::filesystem::filesystem_error&)
+                    {
+                        file.clear();
+                        number = 0;
                     }
                 }
                 reportedError |= level == LogLevel::Error;
@@ -103,135 +87,34 @@ namespace Himii
                                  "External", "Compilation");
         }
 
-        void DisableDotnetBuildServerForChildProcesses()
+    }
+
+    bool ScriptCompiler::ParseLocation(std::string_view line, std::string& file, int& number)
+    {
+        const auto first = line.find_first_not_of(" \t");
+        if (first == std::string_view::npos)
+            return false;
+        line.remove_prefix(first);
+        size_t start = 0;
+        while ((start = line.find('(', start)) != std::string_view::npos)
         {
-#ifdef _WIN32
-            _wputenv_s(L"DOTNET_CLI_USE_MSBUILD_SERVER", L"0");
-            _wputenv_s(L"MSBUILDDISABLENODEREUSE", L"1");
-#else
-            setenv("DOTNET_CLI_USE_MSBUILD_SERVER", "0", 1);
-            setenv("MSBUILDDISABLENODEREUSE", "1", 1);
-#endif
-        }
-
-#ifdef _WIN32
-        HANDLE s_JobObject = nullptr;
-        HANDLE s_ActiveProcessHandle = nullptr;
-
-        HANDLE GetOrCreateBuildJobObject()
-        {
-            if (s_JobObject)
-                return s_JobObject;
-
-            s_JobObject = CreateJobObjectW(nullptr, nullptr);
-            if (!s_JobObject)
-                return nullptr;
-
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION jobLimits{};
-            jobLimits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            if (!SetInformationJobObject(
-                    s_JobObject, JobObjectExtendedLimitInformation, &jobLimits, sizeof(jobLimits)))
-            {
-                CloseHandle(s_JobObject);
-                s_JobObject = nullptr;
-                return nullptr;
-            }
-
-            return s_JobObject;
-        }
-
-        bool AssignProcessToBuildJob(HANDLE processHandle)
-        {
-            HANDLE jobObject = GetOrCreateBuildJobObject();
-            if (!jobObject)
+            const auto open = start++;
+            int parsedLine = 0;
+            const auto parsed = std::from_chars(line.data() + start, line.data() + line.size(), parsedLine);
+            if (open == 0 || parsed.ec != std::errc{} || parsedLine < 1 || parsed.ptr == line.data() + line.size()
+                || (*parsed.ptr != ',' && *parsed.ptr != ')'))
+                continue;
+            const auto close = line.find(')', start);
+            if (close == std::string_view::npos)
                 return false;
-
-            return AssignProcessToJobObject(jobObject, processHandle) != FALSE;
+            const auto colon = line.find_first_not_of(" \t", close + 1);
+            if (colon == std::string_view::npos || line[colon] != ':')
+                continue;
+            file.assign(line.substr(0, open));
+            number = parsedLine;
+            return true;
         }
-
-        int RunDotnetBuildWindows(const std::filesystem::path& projectPath,
-                                  const std::string& configuration,
-                                  std::string& output)
-        {
-            DisableDotnetBuildServerForChildProcesses();
-
-            SECURITY_ATTRIBUTES securityAttributes{};
-            securityAttributes.nLength = sizeof(securityAttributes);
-            securityAttributes.bInheritHandle = TRUE;
-
-            HANDLE standardOutputReadHandle = nullptr;
-            HANDLE standardOutputWriteHandle = nullptr;
-            if (!CreatePipe(&standardOutputReadHandle, &standardOutputWriteHandle, &securityAttributes, 0))
-            {
-                output = "[ScriptCompiler] Failed to create output pipe.\n";
-                return -1;
-            }
-
-            SetHandleInformation(standardOutputReadHandle, HANDLE_FLAG_INHERIT, 0);
-
-            std::wstring configurationWide(configuration.begin(), configuration.end());
-            std::wstring commandLine = L"dotnet build \"";
-            commandLine += projectPath.wstring();
-            commandLine += L"\" -c ";
-            commandLine += configurationWide;
-            commandLine += L" -v minimal";
-
-            std::vector<wchar_t> commandBuffer(commandLine.begin(), commandLine.end());
-            commandBuffer.push_back(L'\0');
-
-            STARTUPINFOW startupInfo{};
-            startupInfo.cb = sizeof(startupInfo);
-            startupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-            startupInfo.hStdOutput = standardOutputWriteHandle;
-            startupInfo.hStdError = standardOutputWriteHandle;
-            startupInfo.wShowWindow = SW_HIDE;
-
-            PROCESS_INFORMATION processInformation{};
-
-            if (!CreateProcessW(
-                    nullptr,
-                    commandBuffer.data(),
-                    nullptr,
-                    nullptr,
-                    TRUE,
-                    CREATE_NO_WINDOW,
-                    nullptr,
-                    nullptr,
-                    &startupInfo,
-                    &processInformation))
-            {
-                CloseHandle(standardOutputReadHandle);
-                CloseHandle(standardOutputWriteHandle);
-                output = "[ScriptCompiler] Failed to start dotnet build process.\n";
-                return -1;
-            }
-
-            CloseHandle(standardOutputWriteHandle);
-            s_ActiveProcessHandle = processInformation.hProcess;
-            AssignProcessToBuildJob(processInformation.hProcess);
-
-            char readBuffer[512];
-            DWORD bytesRead = 0;
-            while (ReadFile(standardOutputReadHandle, readBuffer, sizeof(readBuffer) - 1, &bytesRead, nullptr)
-                   && bytesRead > 0)
-            {
-                readBuffer[bytesRead] = '\0';
-                output += readBuffer;
-            }
-
-            WaitForSingleObject(processInformation.hProcess, INFINITE);
-
-            DWORD exitCode = static_cast<DWORD>(-1);
-            GetExitCodeProcess(processInformation.hProcess, &exitCode);
-
-            CloseHandle(processInformation.hThread);
-            CloseHandle(processInformation.hProcess);
-            CloseHandle(standardOutputReadHandle);
-
-            s_ActiveProcessHandle = nullptr;
-            return static_cast<int>(exitCode);
-        }
-#endif
+        return false;
     }
 
     bool ScriptCompiler::RequestBuild(const std::filesystem::path& projectPath,
@@ -267,34 +150,19 @@ namespace Himii
             output = "[ScriptCompiler] Build cancelled during shutdown.\n";
             exitCode = -1;
         }
-#ifdef _WIN32
         else
         {
-            exitCode = RunDotnetBuildWindows(projectPath, configuration, output);
-        }
-#else
-        else
-        {
-            DisableDotnetBuildServerForChildProcesses();
-
-            std::ostringstream command;
-            command << "dotnet build \"" << projectPath.string()
-                    << "\" -c " << configuration << " -v minimal 2>&1";
-
-            FILE* pipe = popen(command.str().c_str(), "r");
-            if (pipe)
+            try
             {
-                char buffer[512];
-                while (fgets(buffer, sizeof(buffer), pipe))
-                    output += buffer;
-                exitCode = pclose(pipe);
+                exitCode = PlatformProcess::RunScriptBuild(
+                    {"build", projectPath.u8string(), "-c", configuration, "-v", "minimal",
+                     "--disable-build-servers", "-p:UseSharedCompilation=false", "-nodeReuse:false"}, output);
             }
-            else
+            catch (const std::exception& exception)
             {
-                output = "[ScriptCompiler] Failed to start dotnet build process.\n";
+                output = exception.what();
             }
         }
-#endif
 
         PublishDiagnostics(projectPath, output, exitCode);
         {
@@ -306,7 +174,6 @@ namespace Himii
 
         s_PendingSuccess.store(exitCode == 0);
         s_HasPendingResult.store(true);
-        s_IsCompiling.store(false);
     }
 
     void ScriptCompiler::Update()
@@ -321,30 +188,25 @@ namespace Himii
             s_PendingCallback = nullptr;
         }
 
+        // 结果交付前仍视为忙碌，防止新构建替换尚未消费的回调。
+        const bool success = s_PendingSuccess.load();
+        s_IsCompiling.store(false);
         if (callback)
-            callback(s_PendingSuccess.load());
+            callback(success);
     }
 
     void ScriptCompiler::Shutdown()
     {
         s_ShutdownRequested.store(true);
 
-#ifdef _WIN32
-        if (s_ActiveProcessHandle)
-        {
-            TerminateProcess(s_ActiveProcessHandle, 1);
-            WaitForSingleObject(s_ActiveProcessHandle, 5000);
-        }
-
-        if (s_JobObject)
-        {
-            CloseHandle(s_JobObject);
-            s_JobObject = nullptr;
-        }
-#endif
+        PlatformProcess::ShutdownScriptBuild();
 
         if (s_BuildThread.joinable())
             s_BuildThread.join();
+        s_IsCompiling.store(false);
+        s_HasPendingResult.store(false);
+        std::lock_guard<std::mutex> lock(s_CallbackMutex);
+        s_PendingCallback = nullptr;
     }
 
     bool ScriptCompiler::IsCompiling()

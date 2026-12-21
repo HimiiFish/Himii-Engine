@@ -11,6 +11,7 @@
 #include <functional>
 #include <filesystem>
 #include <unordered_map>
+#include <vector>
 #include <string>
 
 struct ImGuiPayload;
@@ -58,6 +59,21 @@ namespace Himii
 
     /** 对上一项控件在鼠标悬浮时显示提示（通常紧接在 DrawPropertyRow 等之后调用）。 */
     void DrawInspectorTooltipIfHovered(const char* tooltipText);
+
+    struct ScriptInspectorField;
+
+    /// 应用字段的标题、间距、可见性、提示和只读状态。
+    void DrawScriptProperty(const ScriptInspectorField& field, const std::function<void()>& draw);
+    /// 仅用户编辑数值时应用特性中的上下界。
+    void DrawScriptNumberControl(const ScriptInspectorField& field, float& value);
+    void DrawScriptNumberControl(const ScriptInspectorField& field, int& value);
+
+    /// 从已加载类型中选择脚本，支持源文件拖入、清空与双击定位。
+    void DrawScriptReference(std::string& className, const std::vector<std::string>& classes,
+                             const Ref<Texture2D>& icon, const std::function<void()>& openSource);
+
+    /// 选择锚点，返回新范围及本次是否同步枢轴和贴合位置。
+    bool DrawAnchorPresetPicker(glm::vec2& minimum, glm::vec2& maximum, bool& alignPivot, bool& snap);
 
     void DrawFloatControl(const std::string& label, float& value, float speed = 0.1f,
                           float minimum = 0.0f, float maximum = 0.0f,
@@ -172,7 +188,8 @@ namespace Himii
                                   const Ref<Texture2D>& previewTexture,
                                   const std::function<void()>& onClear,
                                   const std::function<bool(const ImGuiPayload*)>& onAssignPayload,
-                                  const std::function<void()>& onOpenEditor = nullptr);
+                                  const std::function<void()>& onOpenEditor = nullptr,
+                                  const char* payloadType = "CONTENT_BROWSER_ITEM");
 
     /** 编辑器内显示整张纹理（与 SpriteSheetUtility 约定一致，避免上下颠倒）。 */
     void DrawEditorTextureImageFull(uint64_t textureRendererId, const ImVec2& displaySize);

@@ -30,10 +30,10 @@ namespace Himii
                 DrawInspectorSectionHeader("Scaler");
                 {
                     const char* scaleModeLabels[] = {
-                        "Constant Pixel Size", "Scale With Screen Size"};
+                        "Constant Pixel Size", "Match Width or Height", "Expand", "Shrink"};
                     int scaleModeIndex = static_cast<int>(component.ScaleMode);
                     DrawEnumComboControl(
-                        "Scale Mode", scaleModeIndex, scaleModeLabels, 2,
+                        "Scale Mode", scaleModeIndex, scaleModeLabels, 4,
                         [&](int newIndex)
                         {
                             component.ScaleMode = static_cast<CanvasScaleMode>(newIndex);
@@ -51,7 +51,12 @@ namespace Himii
                         glm::clamp(component.MatchWidthOrHeight, 0.0f, 1.0f);
                 }
 
-                if (drawContext.scene)
+                if (component.ScaleMode == CanvasScaleMode::Expand)
+                    DrawReadOnlyTextControl("Fit", "Show full design", "Extra space appears on the wider or taller axis.");
+                if (component.ScaleMode == CanvasScaleMode::Shrink)
+                    DrawReadOnlyTextControl("Fit", "Fill screen", "The screen can crop part of the design.");
+
+                if (drawContext.scene && !drawContext.userInterfaceDocument)
                     drawContext.scene->SyncCanvasReferenceResolutionToTransform(drawContext.entity);
             },
             [&]() { drawContext.entity.RemoveComponent<CanvasComponent>(); });

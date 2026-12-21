@@ -1,4 +1,5 @@
 #include "EditorLayer.h"
+#include "panel/DesignerLayout.h"
 #include "EditorLayoutDefaults.h"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -262,6 +263,22 @@ namespace Himii
                         static_cast<GLFWwindow *>(Application::Get().GetWindow().GetNativeWindow()))
                     EditorExternalFileDrop::Install(window);
 
+                m_ContentBrowserPanel.SetOnScriptRenamed([this](const std::string& previous, const std::string& replacement)
+                {
+                    if (!m_EditorScene)
+                        return;
+                    const auto shortName = previous.substr(previous.find_last_of('.') + 1);
+                    const auto& classes = ScriptEngine::GetEntityClassNames();
+                    const bool alias = ScriptEngine::EntityClassExists(shortName)
+                            && std::find(classes.begin(), classes.end(), shortName) == classes.end();
+                    auto scripts = m_EditorScene->GetAllEntitiesWith<ScriptComponent>();
+                    for (auto handle : scripts)
+                    {
+                        auto& script = scripts.get<ScriptComponent>(handle);
+                        if (script.ClassName == previous || (alias && script.ClassName == shortName))
+                            script.ClassName = replacement;
+                    }
+                });
                 m_ContentBrowserPanel.SetOnScriptChanged([this]() { MarkScriptsDirtyFromWatcher(); });
                 m_ContentBrowserPanel.SetOnAssetRenamed([this](const std::filesystem::path& original,
                                                                const std::filesystem::path& destination)
@@ -347,56 +364,28 @@ namespace Himii
         UpdateBuildPipelineSession();
 
         const bool buildPipelineLocksEditor = IsBuildPipelineBusy();
-        const bool wasCompiling = m_WasScriptCompiling;
-        // Build session already pumps ScriptCompiler::Update while active; still update when idle.
-        if (!ProjectBuildPipeline::IsSessionActive())
-            ScriptCompiler::Update();
-
-        // Avoid file-watcher-triggered Debug compiles racing the Release packaging compile.
         if (Project::GetActive() && !buildPipelineLocksEditor)
         {
             m_ScriptFileWatcher.Update(ts.GetSeconds());
             m_ScriptProjectFileWatcher.Update(ts.GetSeconds());
             m_ShaderFileWatcher.Update(ts.GetSeconds());
         }
+        if (!ProjectBuildPipeline::IsSessionActive())
+            ScriptCompiler::Update();
 
-        if (wasCompiling && !ScriptCompiler::IsCompiling())
+        if (Project::GetActive() && !buildPipelineLocksEditor)
         {
-            // Release GameAssembly compile belongs to Build Pipeline — do not clear editor dirty
-            // state or queue another Debug compile mid-session.
-            if (!buildPipelineLocksEditor)
+            if (m_ScriptStatus == ScriptStatus::Waiting && m_SceneState == SceneState::Edit)
             {
-                if (ScriptCompiler::GetLastExitCode() == 0)
-                {
-                    m_ScriptFileWatcher.ClearPendingChange();
-                    m_ScriptProjectFileWatcher.ClearPendingChange();
-
-                    if (m_NeedsScriptRebuild)
-                    {
-                        m_NeedsScriptRebuild = false;
-                        m_ScriptsDirty = true;
-                        RequestScriptCompile();
-                    }
-                    else
-                    {
-                        m_ScriptsDirty = false;
-                    }
-                }
-
-                if (m_NotifyReloadAfterCompile)
-                {
-                    m_ShowScriptReloadNotice = true;
-                    m_NotifyReloadAfterCompile = false;
-                }
+                m_ScriptCompileDelay -= ts.GetSeconds();
+                if (m_ScriptCompileDelay <= 0 && !ScriptCompiler::IsCompiling())
+                    RequestScriptCompile();
             }
-        }
-        m_WasScriptCompiling = ScriptCompiler::IsCompiling();
-
-        if (m_PendingPlayAfterCompile && !ScriptCompiler::IsCompiling())
-        {
-            m_PendingPlayAfterCompile = false;
-            if (ScriptCompiler::GetLastExitCode() == 0)
+            if (m_PendingPlayAfterCompile && m_ScriptStatus == ScriptStatus::Ready && !ScriptCompiler::IsCompiling())
+            {
+                m_PendingPlayAfterCompile = false;
                 StartScenePlay();
+            }
         }
 
         if (FramebufferSpecification spec = m_Framebuffer->GetSpecification();
@@ -414,14 +403,6 @@ namespace Himii
                     std::max(1u, static_cast<uint32_t>(m_GameViewportPanelSize.x));
             m_GameTargetResolution.y =
                     std::max(1u, static_cast<uint32_t>(m_GameViewportPanelSize.y));
-        }
-        else if (m_GameResolutionPreset == GameResolutionPreset::FullHighDefinition)
-        {
-            m_GameTargetResolution = {1920, 1080};
-        }
-        else if (m_GameResolutionPreset == GameResolutionPreset::HighDefinition)
-        {
-            m_GameTargetResolution = {1280, 720};
         }
         m_ActiveScene->OnViewportResize(m_GameTargetResolution.x, m_GameTargetResolution.y);
 
@@ -555,7 +536,7 @@ namespace Himii
                         m_EditorCamera.IsOrthographicProjection()), selectionMask, activeIdentifier);
         RenderCommand::ClearDepth();
         // 相机/画布调试边界始终在 LDR 上绘制；屏幕 UI 元素由开关控制。
-        m_ActiveScene->RenderUIInEditor(m_EditorCamera, m_ShowSceneUserInterface);
+        m_ActiveScene->RenderUIInEditor(m_EditorCamera, EditorSettings::Get().ShowSceneUserInterface);
         OnOverlayRender();
         m_SceneDisplayFramebuffer->Unbind();
 
@@ -828,7 +809,9 @@ namespace Himii
                     imgui_layer->EnableLayoutPersistence();
 
                 ImGuiID dockspace_id = ImGui::GetID("MyDockSpace");
-                ImGui::DockSpace(dockspace_id, ImVec2(0.0f, 0.0f), dockspace_flags);
+                const float footer = ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
+                ImGui::DockSpace(dockspace_id, ImVec2(0.0f, -footer), dockspace_flags);
+                DrawScriptStatus();
                 EditorLayoutDefaults::ApplyDefaultDockLayoutIfNeeded(dockspace_id);
             }
 
@@ -836,24 +819,14 @@ namespace Himii
 
             ImGui::End();
 
-            if (m_ShowScriptReloadNotice)
-            {
-                ImGui::OpenPopup("ScriptReloadNotice");
-                m_ShowScriptReloadNotice = false;
-            }
-            if (ImGui::BeginPopupModal("ScriptReloadNotice", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
-            {
-                ImGui::Text("Scripts reloaded. Press Play again to run.");
-                if (ImGui::Button("OK"))
-                    ImGui::CloseCurrentPopup();
-                ImGui::EndPopup();
-            }
-
             DrawBuildProgressModal();
             DrawUnsavedMaterialsModal();
+            if (const auto handle = m_ContentBrowserPanel.ConsumeUserInterfaceRequest(); handle != 0)
+                m_UserInterfaceEditorPanel.Open(handle);
+            m_UserInterfaceEditorPanel.OnImGuiRender(m_ContentBrowserPanel);
 
             const auto &keyboard = ImGui::GetIO();
-            if (m_SceneState == SceneState::Edit && !keyboard.WantTextInput && !ImGui::IsAnyItemActive()
+            if (!m_UserInterfaceEditorPanel.HasFocus() && m_SceneState == SceneState::Edit && !keyboard.WantTextInput && !ImGui::IsAnyItemActive()
                 && !m_GizmoTransformCaptureActive && !m_SelectionDragPending && !IsBuildPipelineBusy()
                 && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup))
             {
@@ -875,11 +848,21 @@ namespace Himii
                 }
             }
             m_SceneHierarchyPanel.OnImGuiRender();
+            if (const auto handle = m_SceneHierarchyPanel.ConsumeUserInterfaceRequest(); handle != 0)
+                m_UserInterfaceEditorPanel.Open(handle);
+            if (auto attach = m_SceneHierarchyPanel.ConsumeScriptCreationRequest())
+                m_ContentBrowserPanel.RequestScriptCreation(std::move(attach));
             if (auto path = m_SceneHierarchyPanel.ConsumeRevealRequest(); !path.empty())
                 m_ContentBrowserPanel.RevealAsset(path);
             m_ContentBrowserPanel.OnImGuiRender();
             if (m_ShowHistory)
                 DrawHistory();
+            if (m_FocusScriptConsole)
+            {
+                m_ShowConsole = true;
+                m_FocusScriptConsole = false;
+                ImGui::SetNextWindowFocus();
+            }
             if (m_ShowConsole)
                 m_ConsolePanel.OnImGuiRender(&m_ShowConsole);
             if (m_ShowFontDiagnostics)
@@ -892,7 +875,7 @@ namespace Himii
             if (m_ShowEditorPreferences)
                 m_EditorPreferencesPanel.OnImGuiRender(&m_ShowEditorPreferences);
             if (m_ShowProjectSettings)
-                m_ProjectSettingsPanel.OnImGuiRender(&m_ShowProjectSettings);
+                m_ProjectSettingsPanel.OnImGuiRender(&m_ShowProjectSettings, m_ActiveProjectFilePath);
             m_AnimationEditorPanel.OnImGuiRender(m_ShowAnimationEditorPanel);
             m_TextureInspectorPanel.OnImGuiRender(m_ShowTextureInspector);
             m_MaterialEditorPanel.OnImGuiRender(m_ShowMaterialEditor);
@@ -1075,7 +1058,7 @@ namespace Himii
             }
 
             Entity selectEntity = m_SceneHierarchyPanel.GetSelectedEntity();
-            if (viewportVisible && m_SceneState == SceneState::Edit && m_EditorScene
+            if (viewportVisible && !m_UserInterfaceEditorPanel.HasFocus() && m_SceneState == SceneState::Edit && m_EditorScene
                 && (m_ViewportFocused || m_ViewportHovered || (keyboard.KeyCtrl && !m_ContentBrowserPanel.HasFocus()))
                 && !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)
                 && !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !IsBuildPipelineBusy()
@@ -1154,29 +1137,27 @@ namespace Himii
             ImGui::SetNextWindowFocus();
         const bool gameVisible = ImGui::Begin("Game");
         m_RequestGameViewportFocus = false;
-        const char* resolutionPreview = "1920 x 1080";
-        if (m_GameResolutionPreset == GameResolutionPreset::FreeAspect)
-            resolutionPreview = "Free Aspect";
-        else if (m_GameResolutionPreset == GameResolutionPreset::HighDefinition)
-            resolutionPreview = "1280 x 720";
-        else if (m_GameResolutionPreset == GameResolutionPreset::Custom)
-            resolutionPreview = "Custom";
+        const char* resolutionPreview = m_GameResolutionPreset == GameResolutionPreset::FreeAspect ? "Free Aspect" : "Custom";
+        if (m_GameResolutionPreset == GameResolutionPreset::Fixed)
+            for (const auto& preset : DesignerLayout::Presets)
+                if (m_GameTargetResolution == glm::uvec2(preset.Width, preset.Height))
+                    resolutionPreview = preset.Label;
 
         ImGui::SetNextItemWidth(150.0f);
         if (ImGui::BeginCombo("Resolution", resolutionPreview))
         {
-            if (ImGui::Selectable(
-                        "Free Aspect",
-                        m_GameResolutionPreset == GameResolutionPreset::FreeAspect))
+            if (ImGui::Selectable("Free Aspect", m_GameResolutionPreset == GameResolutionPreset::FreeAspect))
                 m_GameResolutionPreset = GameResolutionPreset::FreeAspect;
-            if (ImGui::Selectable(
-                        "1920 x 1080",
-                        m_GameResolutionPreset == GameResolutionPreset::FullHighDefinition))
-                m_GameResolutionPreset = GameResolutionPreset::FullHighDefinition;
-            if (ImGui::Selectable(
-                        "1280 x 720",
-                        m_GameResolutionPreset == GameResolutionPreset::HighDefinition))
-                m_GameResolutionPreset = GameResolutionPreset::HighDefinition;
+            for (const auto& preset : DesignerLayout::Presets)
+            {
+                const glm::uvec2 size(preset.Width, preset.Height);
+                if (ImGui::Selectable(preset.Label, m_GameResolutionPreset == GameResolutionPreset::Fixed
+                                                     && m_GameTargetResolution == size))
+                {
+                    m_GameResolutionPreset = GameResolutionPreset::Fixed;
+                    m_GameTargetResolution = size;
+                }
+            }
             if (ImGui::Selectable(
                         "Custom",
                         m_GameResolutionPreset == GameResolutionPreset::Custom))
@@ -1290,6 +1271,8 @@ namespace Himii
     {
         if (e.IsRepeat())
             return false;
+        if (m_UserInterfaceEditorPanel.HasFocus())
+            return false;
         bool control = Input::IsKeyPressed(Key::LeftControl) || Input::IsKeyPressed(Key::RightControl);
         bool shift = Input::IsKeyPressed(Key::LeftShift) || Input::IsKeyPressed(Key::RightShift);
         switch (e.GetKeyCode())
@@ -1383,7 +1366,7 @@ namespace Himii
                             m_EditorScene->IsWorldPositionInsideDesignFrame(glm::vec2(worldPosition));
 
                     // Scene UI 关闭时不点选 UI；设计框外也不选 UI。
-                    if (!m_ShowSceneUserInterface || !insideDesignFrame)
+                    if (!EditorSettings::Get().ShowSceneUserInterface || !insideDesignFrame)
                         pickedEntity = {};
                 }
 
@@ -1481,7 +1464,7 @@ namespace Himii
         {
             Entity entity(handle, m_EditorScene.get());
             const bool rectangle = entity.HasComponent<RectTransformComponent>();
-            if (rectangle ? !m_ShowSceneUserInterface || entity.HasComponent<CanvasComponent>()
+            if (rectangle ? !EditorSettings::Get().ShowSceneUserInterface || entity.HasComponent<CanvasComponent>()
                           : !entity.HasComponent<TransformComponent>())
                 continue;
             glm::vec4 position = m_EditorScene->GetEntityWorldTransformMatrix(entity)[3];
@@ -2072,8 +2055,8 @@ namespace Himii
                 ImGui::SetItemTooltip("Hold Ctrl for temporary snapping. Adjust steps in viewport settings.");
                 ImGui::SameLine(0, 2);
             }
-            if (button("##Grid", m_ShowGrid, m_ShowGrid ? "Hide grid" : "Show grid"))
-                m_ShowGrid = !m_ShowGrid;
+            if (button("##Grid", EditorSettings::Get().ShowGrid, EditorSettings::Get().ShowGrid ? "Hide grid" : "Show grid"))
+                EditorSettings::Get().ShowGrid = !EditorSettings::Get().ShowGrid;
             const ImVec2 grid = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()).GetCenter();
             const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
             for (int index = -1; index <= 1; ++index)
@@ -2110,7 +2093,7 @@ namespace Himii
                     ImGui::EndMenu();
                 }
                 ImGui::SeparatorText("Gizmos");
-                ImGui::Checkbox("Physics colliders", &m_ShowPhysicsColliders);
+                ImGui::Checkbox("Physics colliders", &EditorSettings::Get().ShowPhysicsColliders);
                 ImGui::Checkbox("Selected light", &m_ShowLightGizmos);
                 ImGui::Checkbox("Selected camera", &m_ShowCameraGizmos);
                 ImGui::Checkbox("Camera preview", &m_ShowCameraPreview);
@@ -2154,7 +2137,7 @@ namespace Himii
             Renderer2D::BeginScene(m_EditorCamera);
         }
 
-        if (m_ShowGrid)
+        if (EditorSettings::Get().ShowGrid)
         {
             bool is2D = false;
             if (Project::GetActive())
@@ -2174,7 +2157,7 @@ namespace Himii
             }
         }
 
-        if (m_ShowPhysicsColliders)
+        if (EditorSettings::Get().ShowPhysicsColliders)
         {
             // Box Colliders
             {
@@ -2272,7 +2255,7 @@ namespace Himii
 
         Renderer2D::EndScene();
 
-        if (m_SceneState != SceneState::Edit || !m_ShowSceneUserInterface)
+        if (m_SceneState != SceneState::Edit || !EditorSettings::Get().ShowSceneUserInterface)
             return;
 
         bool drawingLayout = false;
@@ -2568,7 +2551,7 @@ namespace Himii
 
     void EditorLayer::OpenProject(const std::filesystem::path &path)
     {
-        if (Project::GetActive() && m_MaterialEditorPanel.HasDirtyMaterials())
+        if (Project::GetActive() && (m_MaterialEditorPanel.HasDirtyMaterials() || m_UserInterfaceEditorPanel.HasChanges()))
         {
             m_PendingOpenProjectPath = path;
             m_PendingEditorSessionAction = PendingEditorSessionAction::OpenProject;
@@ -2595,6 +2578,7 @@ namespace Himii
             Project::InitializeGameplayDefaultFont();
             RefreshEditorSkyboxForActiveProject();
             m_ProjectSettingsPanel.Reset();
+            m_UserInterfaceEditorPanel.Reset();
 
             // 更新最近项目列表
             {
@@ -2621,8 +2605,9 @@ namespace Himii
 
             SetupScriptFileWatchers();
             SetupShaderFileWatchers();
-            m_ScriptsDirty = false;
-            m_NeedsScriptRebuild = false;
+            m_ScriptStatus = ScriptStatus::Ready;
+            m_ScriptCompileDelay = 0;
+            m_PendingPlayAfterCompile = false;
 
             if (IsScriptAssemblyUpToDate())
             {
@@ -2765,7 +2750,7 @@ namespace Himii
         if (Project::GetActive())
             windowTitle = Project::GetConfig().Name + " - Himii Editor";
 
-        if (m_MaterialEditorPanel.HasDirtyMaterials())
+        if (m_MaterialEditorPanel.HasDirtyMaterials() || m_UserInterfaceEditorPanel.HasChanges())
             windowTitle += "*";
 
         Application::Get().GetWindow().SetTitle(windowTitle);
@@ -2774,7 +2759,7 @@ namespace Himii
     void EditorLayer::RequestQuitApplication()
     {
         SaveEditorView();
-        if (Project::GetActive() && m_MaterialEditorPanel.HasDirtyMaterials())
+        if (Project::GetActive() && (m_MaterialEditorPanel.HasDirtyMaterials() || m_UserInterfaceEditorPanel.HasChanges()))
         {
             m_PendingEditorSessionAction = PendingEditorSessionAction::QuitApplication;
             m_ShowUnsavedMaterialsModal = true;
@@ -2786,7 +2771,7 @@ namespace Himii
 
     bool EditorLayer::OnWindowCloseRequested(WindowCloseEvent &event)
     {
-        if (!Project::GetActive() || !m_MaterialEditorPanel.HasDirtyMaterials())
+        if (!Project::GetActive() || (!m_MaterialEditorPanel.HasDirtyMaterials() && !m_UserInterfaceEditorPanel.HasChanges()))
             return false;
 
         m_PendingEditorSessionAction = PendingEditorSessionAction::QuitApplication;
@@ -2797,18 +2782,32 @@ namespace Himii
 
     void EditorLayer::DrawUnsavedMaterialsModal()
     {
-        if (m_ShowUnsavedMaterialsModal && !ImGui::IsPopupOpen("Unsaved Material Changes"))
-            ImGui::OpenPopup("Unsaved Material Changes");
+        if (m_ShowUnsavedMaterialsModal && !ImGui::IsPopupOpen("Unsaved Asset Changes"))
+        {
+            m_UserInterfaceSaveFailed = false;
+            ImGui::OpenPopup("Unsaved Asset Changes");
+        }
 
-        if (!ImGui::BeginPopupModal("Unsaved Material Changes", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        if (!ImGui::BeginPopupModal("Unsaved Asset Changes", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
             return;
 
         const size_t dirtyMaterialCount = m_MaterialEditorPanel.GetDirtyMaterialCount();
-        ImGui::Text("You have %zu unsaved material change(s).", dirtyMaterialCount);
+        if (dirtyMaterialCount)
+            ImGui::Text("Modified materials: %zu", dirtyMaterialCount);
+        if (m_UserInterfaceEditorPanel.HasChanges())
+            ImGui::TextUnformatted("UI assets have unsaved changes.");
+        if (m_UserInterfaceSaveFailed)
+            ImGui::TextUnformatted("Could not save all UI assets. Check the files and Console.");
         ImGui::TextUnformatted("Save before continuing?");
 
         if (ImGui::Button("Save and Continue", ImVec2(160.0f, 0.0f)))
         {
+            if (!m_UserInterfaceEditorPanel.SaveAll())
+            {
+                m_UserInterfaceSaveFailed = true;
+                ImGui::EndPopup();
+                return;
+            }
             if (m_MaterialEditorPanel.SaveAllDirtyMaterialAssets() > 0)
                 HIMII_CORE_INFO("Unsaved materials saved before continuing session action.");
 
@@ -2861,7 +2860,7 @@ namespace Himii
         {
             if (ImGui::MenuItem("Save Project"))
                 SaveProject();
-            if (ImGui::MenuItem("Project Settings..."))
+            if (ImGui::MenuItem("Project Settings...", nullptr, false, Project::GetActive() != nullptr))
                 m_ShowProjectSettings = true;
             if (ImGui::MenuItem("Build Project...", nullptr, false, !IsBuildPipelineBusy()))
                 BuildProject();
@@ -2869,12 +2868,15 @@ namespace Himii
         }
         if (ImGui::BeginMenu("Edit"))
         {
-            const bool editing = m_SceneState == SceneState::Edit && !m_GizmoTransformCaptureActive;
+            const bool editing = !m_UserInterfaceEditorPanel.HasFocus()
+                && m_SceneState == SceneState::Edit && !m_GizmoTransformCaptureActive;
             if (ImGui::MenuItem("Undo", "Ctrl+Z", false, editing && m_CommandHistory.CanUndo()))
                 m_CommandHistory.Undo();
             if (ImGui::MenuItem("Redo", "Ctrl+Y", false, editing && m_CommandHistory.CanRedo()))
                 m_CommandHistory.Redo();
             ImGui::Separator();
+            if (ImGui::MenuItem("Project Settings...", nullptr, false, Project::GetActive() != nullptr))
+                m_ShowProjectSettings = true;
             if (ImGui::MenuItem("Preferences..."))
                 m_ShowEditorPreferences = true;
             ImGui::EndMenu();
@@ -2901,6 +2903,11 @@ namespace Himii
                 CompileAndReloadScripts();
             if (ImGui::MenuItem("Open C# Solution"))
                 OpenCSProject();
+            if (ImGui::MenuItem("External Tools..."))
+            {
+                m_EditorPreferencesPanel.ShowExternalTools();
+                m_ShowEditorPreferences = true;
+            }
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("Window"))
@@ -2913,7 +2920,7 @@ namespace Himii
             ImGui::MenuItem("History", nullptr, &m_ShowHistory);
             ImGui::MenuItem("Console", nullptr, &m_ShowConsole);
             ImGui::MenuItem("Font Diagnostics", nullptr, &m_ShowFontDiagnostics);
-            ImGui::MenuItem("Show Grid", nullptr, &m_ShowGrid);
+            ImGui::MenuItem("Show Grid", nullptr, &EditorSettings::Get().ShowGrid);
             ImGui::EndMenu();
         }
 
@@ -2948,6 +2955,8 @@ namespace Himii
             return false;
         }
 
+        if (!m_UserInterfaceEditorPanel.SaveAll())
+            HIMII_CORE_ERROR("Could not save all UI assets.");
         if (m_TextureInspectorPanel.SaveActiveTextureMeta())
             HIMII_CORE_INFO("Build Project: texture import meta saved.");
 
@@ -3204,7 +3213,10 @@ namespace Himii
         std::string projectName = Project::GetConfig().Name;
 
         if (!ScriptIDELauncher::OpenProject(projectDir, projectName))
-            HIMII_CORE_WARNING("Failed to open script IDE for project: {0}", projectName);
+        {
+            m_EditorPreferencesPanel.ShowExternalTools();
+            m_ShowEditorPreferences = true;
+        }
     }
 
     void EditorLayer::NewScene()
@@ -3609,20 +3621,27 @@ namespace Himii
 
     void EditorLayer::OnScenePlay()
     {
-        if (m_ScriptsDirty || ScriptCompiler::IsCompiling() || m_NeedsScriptRebuild)
+        if (m_SceneState == SceneState::Simulate)
+            OnSceneStop();
+        if (m_PendingPlayAfterCompile)
+        {
+            m_PendingPlayAfterCompile = false;
+            return;
+        }
+        if (m_ScriptStatus != ScriptStatus::Ready || ScriptCompiler::IsCompiling() || !IsScriptAssemblyUpToDate())
         {
             m_PendingPlayAfterCompile = true;
-            // 已在编译中则只等待本轮结束，不要额外排队一轮
             if (!ScriptCompiler::IsCompiling())
                 RequestScriptCompile();
             return;
         }
-
         StartScenePlay();
     }
 
     void EditorLayer::StartScenePlay()
     {
+        if (ScriptCompiler::IsCompiling() || m_PendingPlayAfterCompile)
+            return;
         FinishSelectionTransform();
         if (m_SceneState == SceneState::Simulate)
             OnSceneStop();
@@ -3740,11 +3759,11 @@ namespace Himii
     void EditorLayer::SetupScriptFileWatchers()
     {
         const std::filesystem::path assetsDirectory = Project::GetAssetDirectory();
-        m_ScriptFileWatcher.Watch(assetsDirectory, [this]() { MarkScriptsDirtyFromWatcher(); });
+        m_ScriptFileWatcher.Watch(assetsDirectory, [this]() { MarkScriptsDirtyFromWatcher(); }, 0.0f);
 
-        if (!m_CSharpProjectPath.empty() && std::filesystem::exists(m_CSharpProjectPath))
+        if (!m_CSharpProjectPath.empty())
         {
-            m_ScriptProjectFileWatcher.WatchFile(m_CSharpProjectPath, [this]() { MarkScriptsDirtyFromWatcher(); });
+            m_ScriptProjectFileWatcher.WatchFile(m_CSharpProjectPath, [this]() { MarkScriptsDirtyFromWatcher(); }, 0.0f);
         }
         else
         {
@@ -3790,8 +3809,9 @@ namespace Himii
 
     void EditorLayer::MarkScriptsDirtyFromWatcher()
     {
-        m_ScriptsDirty = true;
-        RequestScriptCompile();
+        // 资源面板、项目文件和源码目录共用一个静默期。
+        m_ScriptStatus = ScriptStatus::Waiting;
+        m_ScriptCompileDelay = 0.45f;
     }
 
     bool EditorLayer::IsScriptAssemblyUpToDate() const
@@ -3800,96 +3820,113 @@ namespace Himii
             return false;
 
         const auto assemblyPath = ScriptEngine::GetGameAssemblyDllPath();
-        if (assemblyPath.empty() || !std::filesystem::exists(assemblyPath))
+        if (assemblyPath.empty())
+            return false;
+        std::error_code error;
+        const auto assemblyTime = std::filesystem::last_write_time(assemblyPath, error);
+        if (error)
+            return false;
+        const auto projectTime = std::filesystem::last_write_time(m_CSharpProjectPath, error);
+        if (error || projectTime > assemblyTime)
             return false;
 
-        std::error_code errorCode;
-        const auto assemblyWriteTime = std::filesystem::last_write_time(assemblyPath, errorCode);
-        if (errorCode)
-            return false;
-
-        auto isNewerThanAssembly = [&](const std::filesystem::path& path) -> bool
+        std::filesystem::recursive_directory_iterator iterator(Project::GetAssetDirectory(), error), end;
+        for (; !error && iterator != end; iterator.increment(error))
         {
-            if (!std::filesystem::exists(path))
+            if (iterator->path().extension() != ".cs")
+                continue;
+            if (iterator->is_regular_file(error) && iterator->last_write_time(error) > assemblyTime)
                 return false;
-            std::error_code localErrorCode;
-            const auto writeTime = std::filesystem::last_write_time(path, localErrorCode);
-            if (localErrorCode)
-                return true;
-            return writeTime > assemblyWriteTime;
-        };
-
-        if (isNewerThanAssembly(m_CSharpProjectPath))
-            return false;
-
-        const std::filesystem::path assetsDirectory = Project::GetAssetDirectory();
-        if (!std::filesystem::exists(assetsDirectory))
-            return true;
-
-        for (const auto& entry : std::filesystem::recursive_directory_iterator(assetsDirectory))
-        {
-            if (!entry.is_regular_file())
-                continue;
-            if (entry.path().extension() != ".cs")
-                continue;
-            if (isNewerThanAssembly(entry.path()))
+            if (error)
                 return false;
         }
+        return !error;
+    }
 
-        return true;
+    void EditorLayer::RefreshScriptFields()
+    {
+        if (!m_EditorScene)
+            return;
+        for (auto handle : m_EditorScene->GetAllEntitiesWith<ScriptComponent>())
+        {
+            Entity entity{handle, m_EditorScene.get()};
+            if (ScriptEngine::EntityClassExists(entity.GetComponent<ScriptComponent>().ClassName))
+                ScriptEngine::GetScriptFieldMap(entity);
+        }
     }
 
     void EditorLayer::RequestScriptCompile()
     {
         if (!Project::GetActive() || m_CSharpProjectPath.empty())
             return;
-
-        if (IsBuildPipelineBusy())
+        if (IsBuildPipelineBusy() || m_SceneState != SceneState::Edit || ScriptCompiler::IsCompiling())
         {
-            m_ScriptsDirty = true;
+            m_ScriptStatus = ScriptStatus::Waiting;
             return;
         }
 
-        // Play / Simulate 中只标记 dirty，不强制 Stop、不自动编译
-        if (m_SceneState == SceneState::Play || m_SceneState == SceneState::Simulate)
-        {
-            m_ScriptsDirty = true;
-            return;
-        }
-
-        if (ScriptCompiler::IsCompiling())
-        {
-            m_NeedsScriptRebuild = true;
-            m_ScriptsDirty = true;
-            return;
-        }
-
-        m_ScriptsDirty = true;
+        m_ScriptStatus = ScriptStatus::Compiling;
+        m_ScriptCompileDelay = 0;
         m_ConsolePanel.OnRecompileStarted();
-        ScriptEngine::RequestCompileAndReload(m_CSharpProjectPath);
+        if (!ScriptEngine::RequestCompileAndReload(m_CSharpProjectPath, [this](ScriptReloadResult result)
+        {
+            // 构建期间收到新的保存请求时保留等待状态，不能用旧结果放行 Play。
+            if (result == ScriptReloadResult::Superseded || m_ScriptStatus == ScriptStatus::Waiting)
+                return;
+            if (result == ScriptReloadResult::Success)
+            {
+                m_ScriptStatus = ScriptStatus::Ready;
+                RefreshScriptFields();
+                return;
+            }
+            m_ScriptStatus = result == ScriptReloadResult::BuildFailed ? ScriptStatus::BuildFailed : ScriptStatus::LoadFailed;
+            m_FocusScriptConsole = m_PendingPlayAfterCompile;
+            m_PendingPlayAfterCompile = false;
+        }, [this]() { return m_ScriptStatus == ScriptStatus::Compiling; }))
+        {
+            m_ScriptStatus = ScriptStatus::BuildFailed;
+            m_PendingPlayAfterCompile = false;
+        }
     }
 
     void EditorLayer::CompileAndReloadScripts()
     {
-        const bool wasPlaying = (m_SceneState == SceneState::Play || m_SceneState == SceneState::Simulate);
-        if (wasPlaying)
+        if (m_SceneState != SceneState::Edit)
             OnSceneStop();
-
-        m_NotifyReloadAfterCompile = wasPlaying;
-        m_NeedsScriptRebuild = false;
-        m_ScriptsDirty = true;
-
         if (Project::GetActive())
             Project::SyncScriptCoreToProjectDirectory(Project::GetProjectDirectory());
+        m_ScriptCompileDelay = 0;
+        RequestScriptCompile();
+    }
 
-        if (!ScriptCompiler::IsCompiling())
-            m_ConsolePanel.OnRecompileStarted();
-        if (!ScriptEngine::RequestCompileAndReload(m_CSharpProjectPath))
+    void EditorLayer::DrawScriptStatus()
+    {
+        const char* text = "Scripts ready";
+        ImVec4 color = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+        if (IsBuildPipelineBusy())
+            text = "Building project...";
+        else if (m_ScriptStatus == ScriptStatus::Waiting || m_ScriptStatus == ScriptStatus::Compiling)
         {
-            // 已在编译中：排队，结束后再编一轮
-            m_NeedsScriptRebuild = true;
-            m_NotifyReloadAfterCompile = false;
+            color = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+            if (m_SceneState != SceneState::Edit)
+                text = "Scripts changed · Reload on stop";
+            else if (m_ScriptStatus == ScriptStatus::Waiting)
+                text = ScriptCompiler::IsCompiling() ? "Compiling · Changes pending" : "Script build queued";
+            else
+                text = m_PendingPlayAfterCompile ? "Compiling before Play..." : "Compiling scripts...";
         }
+        else if (m_ScriptStatus != ScriptStatus::Ready)
+        {
+            text = m_ScriptStatus == ScriptStatus::LoadFailed ? "Script reload failed" : "Script compilation failed";
+            color = ImVec4(0.96f, 0.5f, 0.42f, 1);
+        }
+        ImGui::SetCursorPosX(8.0f);
+        ImGui::PushStyleColor(ImGuiCol_Text, color);
+        if (ImGui::Selectable(text, false, 0, ImVec2(ImGui::CalcTextSize(text).x + 10, ImGui::GetTextLineHeight())))
+            m_FocusScriptConsole = true;
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Open Console");
     }
 
     void EditorLayer::UI_Toolbar()
@@ -4023,9 +4060,9 @@ namespace Himii
                           ImVec2(separator.x + 6 * unit, separator.y - 8 * unit),
                           ImGui::GetColorU32(ImGuiCol_Text, 0.3f));
         ImGui::SameLine(0, 12 * unit);
-        if (button("##SceneUI", ToolbarIcon::Layers, m_ShowSceneUserInterface,
-                   m_ShowSceneUserInterface ? "Hide UI in the Scene view" : "Show UI in the Scene view"))
-            m_ShowSceneUserInterface = !m_ShowSceneUserInterface;
+        if (button("##SceneUI", ToolbarIcon::Layers, EditorSettings::Get().ShowSceneUserInterface,
+                   EditorSettings::Get().ShowSceneUserInterface ? "Hide UI in the Scene view" : "Show UI in the Scene view"))
+            EditorSettings::Get().ShowSceneUserInterface = !EditorSettings::Get().ShowSceneUserInterface;
 
         // 窄窗口中优先保证运行按钮与左侧工具互不遮挡。
         ImGui::SameLine(0, 6 * unit);

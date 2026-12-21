@@ -93,7 +93,7 @@ namespace Himii
         {
             Entity entity{entityHandle, const_cast<Scene*>(this)};
             const bool isUserInterfaceEntity = entity.HasComponent<RectTransformComponent>();
-            if (isUserInterfaceEntity != userInterfaceEntities)
+            if (IsScreenInstanceEntity(entity.GetUUID()) || isUserInterfaceEntity != userInterfaceEntities)
                 continue;
 
             if (entity.HasComponent<RelationshipComponent>()
@@ -152,7 +152,7 @@ namespace Himii
         {
             float targetWidth = static_cast<float>(m_ViewportWidth);
             float targetHeight = static_cast<float>(m_ViewportHeight);
-            Entity canvasEntity = FindCanvasEntity();
+            Entity canvasEntity = CanvasFor(entity);
             if ((targetWidth <= 0.0f || targetHeight <= 0.0f)
                 && canvasEntity && canvasEntity.HasComponent<CanvasComponent>())
             {

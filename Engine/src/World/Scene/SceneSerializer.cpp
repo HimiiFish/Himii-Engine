@@ -484,6 +484,40 @@ namespace Himii
             out << YAML::EndMap;
         }
 
+        if (entity.HasComponent<UserInterfaceScreenComponent>())
+        {
+            const auto& screen = entity.GetComponent<UserInterfaceScreenComponent>();
+            out << YAML::Key << "UserInterfaceScreenComponent" << YAML::Value << YAML::BeginMap
+                << YAML::Key << "Screen" << YAML::Value << static_cast<uint64_t>(screen.Screen)
+                << YAML::Key << "SortOrder" << YAML::Value << screen.SortOrder
+                << YAML::Key << "Visible" << YAML::Value << screen.Visible
+                << YAML::Key << "Modal" << YAML::Value << screen.Modal << YAML::EndMap;
+        }
+        if (entity.HasComponent<UserInterfaceLayoutComponent>())
+        {
+            const auto& layout = entity.GetComponent<UserInterfaceLayoutComponent>();
+            out << YAML::Key << "UserInterfaceLayoutComponent" << YAML::Value << YAML::BeginMap;
+            out << YAML::Key << "Enabled" << YAML::Value << layout.Enabled;
+            out << YAML::Key << "Direction" << YAML::Value << layout.Direction;
+            out << YAML::Key << "Alignment" << YAML::Value << layout.Alignment;
+            out << YAML::Key << "PaddingLeft" << YAML::Value << layout.PaddingLeft;
+            out << YAML::Key << "PaddingRight" << YAML::Value << layout.PaddingRight;
+            out << YAML::Key << "PaddingTop" << YAML::Value << layout.PaddingTop;
+            out << YAML::Key << "PaddingBottom" << YAML::Value << layout.PaddingBottom;
+            out << YAML::Key << "Spacing" << YAML::Value << layout.Spacing;
+            out << YAML::Key << "CellSize" << YAML::Value << layout.CellSize;
+            out << YAML::Key << "Columns" << YAML::Value << layout.Columns;
+            out << YAML::Key << "FillWidth" << YAML::Value << layout.FillWidth;
+            out << YAML::Key << "FillHeight" << YAML::Value << layout.FillHeight;
+            out << YAML::EndMap;
+        }
+        if (entity.HasComponent<UserInterfaceWidgetComponent>())
+        {
+            out << YAML::Key << "UserInterfaceWidgetComponent" << YAML::Value << YAML::BeginMap
+                << YAML::Key << "Widget" << YAML::Value
+                << static_cast<uint64_t>(entity.GetComponent<UserInterfaceWidgetComponent>().Widget) << YAML::EndMap;
+        }
+
         if (entity.HasComponent<CanvasComponent>())
         {
             out << YAML::Key << "CanvasComponent";
@@ -580,7 +614,8 @@ namespace Himii
                     Entity entity{entityHandle, m_Scene.get()};
                     if (!entity)
                         return;
-                    SerializeEntity(out, entity);
+                    if (!m_Scene->IsScreenInstanceEntity(entity.GetUUID()))
+                        SerializeEntity(out, entity);
                 });
         out << YAML::EndSeq;
         out << YAML::EndMap;
@@ -974,6 +1009,33 @@ namespace Himii
                     legacyUserInterfaceTransformComponent["Rotation"].as<glm::vec3>().z;
             rectTransform.ResolvedSize = rectTransform.SizeDelta;
         }
+
+        if (const auto screen = entity["UserInterfaceScreenComponent"])
+        {
+            auto& component = deserializedEntity.AddComponent<UserInterfaceScreenComponent>();
+            component.Screen = screen["Screen"].as<uint64_t>();
+            component.SortOrder = screen["SortOrder"].as<int>();
+            component.Visible = screen["Visible"].as<bool>();
+            component.Modal = screen["Modal"].as<bool>();
+        }
+        if (const auto layout = entity["UserInterfaceLayoutComponent"])
+        {
+            auto& component = deserializedEntity.AddComponent<UserInterfaceLayoutComponent>();
+            component.Enabled = layout["Enabled"].as<bool>();
+            component.Direction = layout["Direction"].as<int>();
+            component.Alignment = layout["Alignment"].as<int>();
+            component.PaddingLeft = layout["PaddingLeft"].as<float>();
+            component.PaddingRight = layout["PaddingRight"].as<float>();
+            component.PaddingTop = layout["PaddingTop"].as<float>();
+            component.PaddingBottom = layout["PaddingBottom"].as<float>();
+            component.Spacing = layout["Spacing"].as<glm::vec2>();
+            component.CellSize = layout["CellSize"].as<glm::vec2>();
+            component.Columns = layout["Columns"].as<int>();
+            component.FillWidth = layout["FillWidth"].as<bool>();
+            component.FillHeight = layout["FillHeight"].as<bool>();
+        }
+        if (const auto widget = entity["UserInterfaceWidgetComponent"])
+            deserializedEntity.AddComponent<UserInterfaceWidgetComponent>().Widget = widget["Widget"].as<uint64_t>();
 
         auto canvasComponent = entity["CanvasComponent"];
         if (canvasComponent)

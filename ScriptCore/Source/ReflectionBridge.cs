@@ -1,5 +1,6 @@
 using System;
 using System.Reflection;
+using System.Text;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
@@ -88,6 +89,55 @@ namespace HimiiEngine
                     field.SetValue(instance, new Button { Entity = new Entity(entityIdentifier) });
                 else
                     field.SetValue(instance, null);
+            }
+        }
+
+        /// <summary>释放反射接口传给引擎的文本缓冲区。</summary>
+        [UnmanagedCallersOnly]
+        public static void ReleaseText(IntPtr text) => Marshal.FreeCoTaskMem(text);
+
+        /// <summary>按声明顺序同步枚举脚本类可序列化字段和属性面板特性。</summary>
+        [UnmanagedCallersOnly]
+        public static unsafe int GetInspectorFields(IntPtr className, IntPtr context,
+            delegate* unmanaged[Cdecl]<IntPtr, byte*, byte*, byte*, byte*, float, float, float, int, int, void> visit)
+        {
+            try
+            {
+                Type? type = ScriptManager.FindEntityClass(Marshal.PtrToStringUTF8(className) ?? "");
+                if (type == null || visit == null)
+                    return 0;
+                static byte[] Encode(string? text) => Encoding.UTF8.GetBytes((text ?? "") + '\0');
+                foreach (var field in GetSerializedFields(type))
+                {
+                    var range = field.GetCustomAttribute<RangeAttribute>();
+                    var minimum = field.GetCustomAttribute<MinAttribute>()?.Minimum ?? float.NaN;
+                    var maximum = float.NaN;
+                    if (range != null && float.IsFinite(range.Minimum) && float.IsFinite(range.Maximum)
+                        && range.Minimum < range.Maximum)
+                    {
+                        minimum = float.IsFinite(minimum) ? Math.Max(minimum, range.Minimum) : range.Minimum;
+                        if (minimum < range.Maximum)
+                            maximum = range.Maximum;
+                    }
+                    var space = field.GetCustomAttribute<SpaceAttribute>()?.Height ?? 0;
+                    var multiline = field.GetCustomAttribute<MultilineAttribute>();
+                    int flags = (field.IsDefined(typeof(HideInInspectorAttribute)) ? 1 : 0)
+                              | (field.IsDefined(typeof(ReadOnlyAttribute)) ? 2 : 0);
+                    // 所有文本指针只在本次同步回调期间有效。
+                    fixed (byte* name = Encode(field.Name))
+                    fixed (byte* fieldType = Encode(field.FieldType.Name))
+                    fixed (byte* header = Encode(field.GetCustomAttribute<HeaderAttribute>()?.Text))
+                    fixed (byte* tooltip = Encode(field.GetCustomAttribute<TooltipAttribute>()?.Text))
+                        visit(context, name, fieldType, header, tooltip, minimum, maximum,
+                            float.IsFinite(space) ? Math.Clamp(space, 0, 256) : 0,
+                            multiline == null ? 0 : Math.Clamp(multiline.Lines, 1, 32), flags);
+                }
+                return 1;
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine($"Could not inspect fields: {exception.Message}");
+                return 0;
             }
         }
 

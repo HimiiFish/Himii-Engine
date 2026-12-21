@@ -1,4 +1,6 @@
 #include "SceneHierarchyPanel.h"
+#include "Module/UserInterface/UserInterfaceAsset.h"
+#include "ScriptSource.h"
 #include "commands/EditorCommandHistory.h"
 #include "commands/EditorCommands.h"
 #include "Project/Project.h"
@@ -89,6 +91,7 @@ namespace Himii
         {
             m_PendingInspectorChange.reset();
             m_ComponentClipboard.reset();
+            m_CreateScript = {};
             m_RevealRequest.clear();
             m_PropertySearch.fill(0);
             m_InspectorTargets.clear();
@@ -200,7 +203,8 @@ namespace Himii
     void SceneHierarchyPanel::DeleteSelection()
     {
         auto roots = GetSelectedEntities(true);
-        if (!m_Context || roots.empty())
+        if (!m_Context || roots.empty() || std::any_of(roots.begin(), roots.end(),
+            [this](Entity entity) { return entity.GetUUID() == m_UserInterfaceRoot; }))
             return;
         std::vector<UUID> previous;
         for (Entity entity : GetSelectedEntities())
@@ -235,6 +239,8 @@ namespace Himii
     {
         if (!m_Context || !draggedEntity)
             return;
+        if (static_cast<uint64_t>(m_UserInterfaceRoot) && (!newParentEntity || draggedEntity.GetUUID() == m_UserInterfaceRoot))
+            return;
         if (draggedEntity == newParentEntity || m_Context->GetParentEntity(draggedEntity) == newParentEntity
             || (newParentEntity && m_Context->IsEntityDescendantOf(newParentEntity, draggedEntity)))
             return;
@@ -263,8 +269,54 @@ namespace Himii
         m_FocusRename = true;
     }
 
+    void SceneHierarchyPanel::SetUserInterfaceRoot(UUID root, AssetHandle handle)
+    {
+        m_UserInterfaceRoot = root;
+        m_UserInterfaceAsset = handle;
+        m_EntityPayload = "HUI_" + std::to_string(static_cast<uint64_t>(handle));
+        SetPrefabAuthoringEnabled(false);
+        SetSelectedEntity(m_Context->GetEntityByUUID(root));
+    }
+
+    void SceneHierarchyPanel::AcceptUserInterfaceDrop(Entity parent)
+    {
+        const auto* payload = ImGui::AcceptDragDropPayload("HIMII_UI_ASSET");
+        if (!payload || payload->DataSize != sizeof(AssetHandle) || !m_CommandHistory)
+            return;
+        const auto handle = *static_cast<const AssetHandle*>(payload->Data);
+        auto manager = ResourceSystem::GetAssetManager();
+        auto asset = manager ? std::dynamic_pointer_cast<UserInterfaceAsset>(manager->GetAsset(handle)) : nullptr;
+        const bool widget = static_cast<uint64_t>(m_UserInterfaceRoot) != 0;
+        if (!asset || (widget ? !UserInterfaceAsset::CanEmbed(m_UserInterfaceAsset, handle)
+                              : asset->GetKind() != UserInterfaceKind::Screen))
+        {
+            HIMII_CORE_WARNING("Cannot place UI asset. Use screens in scenes and non-cyclic widgets in UI documents.");
+            return;
+        }
+        if (widget && !parent)
+            parent = m_Context->GetEntityByUUID(m_UserInterfaceRoot);
+        if (!widget && parent && parent.HasComponent<RectTransformComponent>())
+            return;
+        Entity root = asset->GetScene()->GetEntityByUUID(asset->GetRoot());
+        const auto size = root.GetComponent<RectTransformComponent>().SizeDelta;
+        CreateEntityFromMenu(root.GetName(), [widget, handle, size](const Ref<Scene>& scene, const std::string& name)
+        {
+            if (widget)
+            {
+                auto entity = scene->CreateUIEntity(name);
+                entity.AddComponent<UserInterfaceWidgetComponent>().Widget = handle;
+                entity.GetComponent<RectTransformComponent>().SizeDelta = glm::max(size, glm::vec2(1.0f));
+                return entity;
+            }
+            auto entity = scene->CreateEntity(name);
+            entity.AddComponent<UserInterfaceScreenComponent>().Screen = handle;
+            return entity;
+        }, parent);
+    }
+
     void SceneHierarchyPanel::DrawHierarchy()
     {
+        GetSelectedEntity();
         const float buttonSize = ImGui::GetFrameHeight();
         ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonSize - ImGui::GetStyle().ItemSpacing.x));
         m_ExpandSearchResults = ImGui::InputTextWithHint("##EntitySearch", "Search entities...",
@@ -339,7 +391,8 @@ namespace Himii
 
         if (ImGui::BeginDragDropTarget())
         {
-            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(HierarchyEntityDragDropPayload))
+            AcceptUserInterfaceDrop();
+            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(m_EntityPayload.c_str()))
             {
                 UUID draggedEntityIdentifier = *static_cast<const UUID*>(payload->Data);
                 Entity draggedEntity = m_Context->GetEntityByUUID(draggedEntityIdentifier);
@@ -366,6 +419,14 @@ namespace Himii
         ImGui::End();
 
         ImGui::Begin("Properties", nullptr, ImGuiWindowFlags_NoCollapse);
+        DrawProperties();
+        ImGui::End();
+    }
+
+    void SceneHierarchyPanel::DrawProperties()
+    {
+        m_EditingTag = false;
+        GetSelectedEntity();
         BeginInspectorPropertiesStyle();
 
         Entity inspectedEntity;
@@ -395,8 +456,13 @@ namespace Himii
         }
 
         EndInspectorPropertiesStyle();
-        ImGui::End();
-        if (m_PendingInspectorChange && m_CommandHistory && !ImGui::IsAnyItemActive())
+        if (!ImGui::IsAnyItemActive())
+            FinishInspectorEdit();
+    }
+
+    void SceneHierarchyPanel::FinishInspectorEdit()
+    {
+        if (m_PendingInspectorChange && m_CommandHistory)
             m_CommandHistory->Execute(std::move(m_PendingInspectorChange));
     }
 
@@ -449,12 +515,11 @@ namespace Himii
 
         const bool userInterfaceEntity = parentEntity
                 && parentEntity.HasComponent<RectTransformComponent>();
-        Entity siblingParent = parentEntity;
-        if (!siblingParent && userInterfaceEntity)
-            siblingParent = m_Context->FindCanvasEntity();
+        if (userInterfaceEntity != (static_cast<uint64_t>(m_UserInterfaceRoot) != 0))
+            return;
 
         const std::string uniqueName =
-                BuildUniqueSiblingName(baseName, siblingParent, userInterfaceEntity);
+                BuildUniqueSiblingName(baseName, parentEntity, userInterfaceEntity);
         const UUID parentIdentifier = parentEntity ? parentEntity.GetUUID() : UUID(0);
 
         auto createAndSelectEntity =
@@ -468,13 +533,6 @@ namespace Himii
                     if (static_cast<uint64_t>(parentIdentifier) != 0)
                     {
                         resolvedParent = scene->GetEntityByUUID(parentIdentifier);
-                    }
-                    else if (createdEntity.HasComponent<RectTransformComponent>()
-                             && !createdEntity.HasComponent<CanvasComponent>())
-                    {
-                        resolvedParent = scene->FindCanvasEntity();
-                        if (!resolvedParent)
-                            resolvedParent = scene->CreateCanvasEntity("Canvas");
                     }
 
                     if (resolvedParent)
@@ -500,18 +558,14 @@ namespace Himii
         if (!m_Context)
             return;
 
-        const bool hasParent = static_cast<bool>(parentEntity);
-        const bool parentIsUserInterface =
-                hasParent && parentEntity.HasComponent<RectTransformComponent>();
-        const bool showWorldEntities = !hasParent || !parentIsUserInterface;
-        const bool showUserInterfaceEntities = !hasParent || parentIsUserInterface;
-        const Entity userInterfaceParent = parentIsUserInterface
-                ? parentEntity
-                : (!hasParent ? m_Context->FindCanvasEntity() : Entity{});
-
-        if (ImGui::MenuItem("Create Empty"))
+        if (static_cast<uint64_t>(m_UserInterfaceRoot))
         {
-            if (parentIsUserInterface)
+            if (!parentEntity)
+                parentEntity = m_Context->GetEntityByUUID(m_UserInterfaceRoot);
+            if (!parentEntity || !parentEntity.HasComponent<RectTransformComponent>())
+                return;
+
+            if (ImGui::MenuItem("Create Empty"))
             {
                 CreateEntityFromMenu(
                         "Empty UI Entity",
@@ -519,21 +573,75 @@ namespace Himii
                         {
                             return scene->CreateUIEntity(name);
                         },
-                        userInterfaceParent);
+                        parentEntity);
             }
-            else
+            if (ImGui::BeginMenu("Layout"))
+            {
+                const char* names[] = {"Horizontal Layout", "Vertical Layout", "Grid Layout"};
+                for (int direction = 0; direction < 3; ++direction)
+                {
+                    if (ImGui::MenuItem(names[direction]))
+                        CreateEntityFromMenu(names[direction], [direction](const Ref<Scene>& scene, const std::string& name)
+                        {
+                            Entity container = scene->CreateUIEntity(name);
+                            container.GetComponent<RectTransformComponent>().SizeDelta = {480, 320};
+                            container.AddComponent<UserInterfaceLayoutComponent>().Direction = direction;
+                            return container;
+                        }, parentEntity);
+                }
+                ImGui::EndMenu();
+            }
+            if (ImGui::MenuItem("Image"))
+            {
+                CreateEntityFromMenu("Image", [](const Ref<Scene>& scene, const std::string& name)
+                {
+                    Entity image = scene->CreateUIEntity(name);
+                    image.AddComponent<UIImageComponent>();
+                    return image;
+                }, parentEntity);
+            }
+            if (ImGui::MenuItem("Text"))
             {
                 CreateEntityFromMenu(
-                        "Empty Entity",
+                        "Text",
                         [](const Ref<Scene> &scene, const std::string &name)
                         {
-                            return scene->CreateEntity(name);
+                            Entity entity = scene->CreateUIEntity(name);
+                            auto &text = entity.AddComponent<UITextComponent>();
+                            text.FontAsset = Font::GetDefault();
+                            text.FontSize = 48.0f;
+                            auto &rectTransform = entity.GetComponent<RectTransformComponent>();
+                            rectTransform.SizeDelta = glm::vec2(300.0f, 100.0f);
+                            rectTransform.ResolvedSize = rectTransform.SizeDelta;
+                            return entity;
                         },
                         parentEntity);
             }
+            if (ImGui::MenuItem("Button"))
+            {
+                CreateEntityFromMenu(
+                        "Button",
+                        [](const Ref<Scene> &scene, const std::string &name)
+                        {
+                            return scene->CreateUIButtonEntity(name);
+                        },
+                        parentEntity);
+            }
+            return;
         }
 
-        if (showWorldEntities && ImGui::BeginMenu("2D Object"))
+        if (parentEntity && parentEntity.HasComponent<RectTransformComponent>())
+            return;
+
+        if (ImGui::MenuItem("Create Empty"))
+        {
+            CreateEntityFromMenu("Empty Entity", [](const Ref<Scene>& scene, const std::string& name)
+            {
+                return scene->CreateEntity(name);
+            }, parentEntity);
+        }
+
+        if (ImGui::BeginMenu("2D Object"))
         {
             if (ImGui::MenuItem("Sprite"))
             {
@@ -574,7 +682,7 @@ namespace Himii
             ImGui::EndMenu();
         }
 
-        if (showWorldEntities && ImGui::BeginMenu("3D Object"))
+        if (ImGui::BeginMenu("3D Object"))
         {
             const auto drawMeshCreationEntry =
                     [this, parentEntity](const char *label, MeshComponent::MeshType meshType)
@@ -599,7 +707,7 @@ namespace Himii
             ImGui::EndMenu();
         }
 
-        if (showWorldEntities && ImGui::BeginMenu("Lights"))
+        if (ImGui::BeginMenu("Lights"))
         {
             if (ImGui::MenuItem("Directional Light"))
             {
@@ -645,7 +753,7 @@ namespace Himii
             ImGui::EndMenu();
         }
 
-        if (showWorldEntities && ImGui::BeginMenu("Visual Effects"))
+        if (ImGui::BeginMenu("Visual Effects"))
         {
             if (ImGui::MenuItem("Particle Emitter"))
             {
@@ -662,7 +770,7 @@ namespace Himii
             ImGui::EndMenu();
         }
 
-        if (showWorldEntities && ImGui::MenuItem("Camera"))
+        if (ImGui::MenuItem("Camera"))
         {
             CreateEntityFromMenu(
                     "Camera",
@@ -673,64 +781,6 @@ namespace Himii
                         return entity;
                     },
                     parentEntity);
-        }
-
-        if (showUserInterfaceEntities && ImGui::BeginMenu("UI"))
-        {
-            const bool sceneHasCanvas = static_cast<bool>(m_Context->FindCanvasEntity());
-            if (!parentIsUserInterface)
-            {
-                ImGui::BeginDisabled(sceneHasCanvas);
-                if (ImGui::MenuItem("Canvas"))
-                {
-                    CreateEntityFromMenu(
-                            "Canvas",
-                            [](const Ref<Scene> &scene, const std::string &name)
-                            {
-                                return scene->CreateCanvasEntity(name);
-                            });
-                }
-                ImGui::EndDisabled();
-            }
-
-            if (ImGui::MenuItem("Text"))
-            {
-                CreateEntityFromMenu(
-                        "Text",
-                        [](const Ref<Scene> &scene, const std::string &name)
-                        {
-                            Entity entity = scene->CreateUIEntity(name);
-                            auto &text = entity.AddComponent<UITextComponent>();
-                            text.FontAsset = Font::GetDefault();
-                            text.FontSize = 48.0f;
-                            auto &rectTransform = entity.GetComponent<RectTransformComponent>();
-                            rectTransform.SizeDelta = glm::vec2(300.0f, 100.0f);
-                            rectTransform.ResolvedSize = rectTransform.SizeDelta;
-                            return entity;
-                        },
-                        userInterfaceParent);
-            }
-            if (ImGui::MenuItem("Button"))
-            {
-                CreateEntityFromMenu(
-                        "Button",
-                        [](const Ref<Scene> &scene, const std::string &name)
-                        {
-                            return scene->CreateUIButtonEntity(name);
-                        },
-                        userInterfaceParent);
-            }
-            if (ImGui::MenuItem("Empty UI"))
-            {
-                CreateEntityFromMenu(
-                        "Empty UI Entity",
-                        [](const Ref<Scene> &scene, const std::string &name)
-                        {
-                            return scene->CreateUIEntity(name);
-                        },
-                        userInterfaceParent);
-            }
-            ImGui::EndMenu();
         }
     }
 
@@ -752,7 +802,7 @@ namespace Himii
                 : !children.empty();
         const bool isUserInterfaceEntity = entity.HasComponent<RectTransformComponent>();
         const bool isOrphanUserInterface =
-                isUserInterfaceEntity && !m_Context->IsEntityUnderCanvas(entity);
+                isUserInterfaceEntity && !static_cast<uint64_t>(m_UserInterfaceRoot) && !m_Context->IsEntityUnderCanvas(entity);
 
         m_VisibleRows.push_back(entity);
         const bool selected = m_SelectedHandles.count(static_cast<uint32_t>(entity)) != 0;
@@ -820,19 +870,22 @@ namespace Himii
 
         if (!renaming && ImGui::BeginDragDropSource(ImGuiDragDropFlags_None))
         {
-            ImGui::SetDragDropPayload(HierarchyEntityDragDropPayload, &entityIdentifier, sizeof(UUID));
+            ImGui::SetDragDropPayload(m_EntityPayload.c_str(), &entityIdentifier, sizeof(UUID));
             ImGui::TextUnformatted(tag.c_str());
             ImGui::EndDragDropSource();
         }
 
         if (ImGui::BeginDragDropTarget())
         {
-            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(HierarchyEntityDragDropPayload))
+            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(m_EntityPayload.c_str()))
             {
                 UUID draggedEntityIdentifier = *static_cast<const UUID*>(payload->Data);
                 Entity draggedEntity = m_Context->GetEntityByUUID(draggedEntityIdentifier);
                 HandleEntityReparent(draggedEntity, entity);
             }
+            AcceptUserInterfaceDrop(entity);
+            if (m_CommandHistory)
+                AcceptScriptDrop({entity});
             ImGui::EndDragDropTarget();
         }
 
@@ -842,7 +895,7 @@ namespace Himii
             if (ImGui::MenuItem("Rename", "F2"))
                 BeginRename(entity);
 
-            if (ImGui::BeginMenu("Create"))
+            if ((!isUserInterfaceEntity || static_cast<uint64_t>(m_UserInterfaceRoot)) && ImGui::BeginMenu("Create"))
             {
                 DrawCreateEntityMenu(entity);
                 ImGui::EndMenu();
@@ -867,12 +920,12 @@ namespace Himii
                 }
             }
 
-            if (ImGui::MenuItem("Unparent"))
+            if (!static_cast<uint64_t>(m_UserInterfaceRoot) && ImGui::MenuItem("Unparent"))
             {
                 HandleEntityReparent(entity, {});
             }
 
-            if (ImGui::MenuItem("Delete Entity"))
+            if (ImGui::MenuItem("Delete Entity", nullptr, false, entity.GetUUID() != m_UserInterfaceRoot))
                 entityDeleted = true;
 
             ImGui::EndPopup();
@@ -953,9 +1006,16 @@ namespace Himii
                 m_TagEditStartValue = tag;
             if (edited)
                 tag = buffer.data();
+            m_EditingTag = ImGui::IsItemActive() && tag != m_TagEditStartValue;
             if (ImGui::IsItemDeactivatedAfterEdit() && tag != m_TagEditStartValue && m_CommandHistory)
                 m_CommandHistory->Execute(CreateScope<ModifyEntityTagCommand>(
                         m_Context, entity.GetUUID(), m_TagEditStartValue, tag));
+        }
+
+        if (m_CommandHistory && ImGui::BeginDragDropTarget())
+        {
+            AcceptScriptDrop(m_InspectorTargets);
+            ImGui::EndDragDropTarget();
         }
 
         ImGui::SameLine();
@@ -1019,6 +1079,9 @@ namespace Himii
             m_RevealRequest = path;
         };
         componentInspectorDrawContext.scene = m_Context;
+        componentInspectorDrawContext.userInterfaceAsset = m_UserInterfaceAsset;
+        componentInspectorDrawContext.requestUserInterfaceEditor = [this](AssetHandle handle) { m_UserInterfaceRequest = handle; };
+        componentInspectorDrawContext.userInterfaceDocument = static_cast<uint64_t>(m_UserInterfaceRoot) != 0;
         componentInspectorDrawContext.entity = entity;
         componentInspectorDrawContext.commandHistory = m_CommandHistory;
 
@@ -1078,6 +1141,11 @@ namespace Himii
             m_AddComponentSearchBuffer.fill('\0');
             ImGui::OpenPopup("AddComponent");
         }
+        if (m_CommandHistory && ImGui::BeginDragDropTarget())
+        {
+            AcceptScriptDrop(m_InspectorTargets);
+            ImGui::EndDragDropTarget();
+        }
         if (ImGui::BeginPopup("AddComponent"))
         {
             if (ImGui::IsWindowAppearing())
@@ -1089,6 +1157,82 @@ namespace Himii
             DrawAddComponentMenu(entity, m_AddComponentSearchBuffer.data());
             ImGui::EndPopup();
         }
+    }
+
+    void SceneHierarchyPanel::AttachScript(const std::vector<Entity>& targets, const std::string& name)
+    {
+        if (!m_Context || !m_CommandHistory || name.empty())
+            return;
+        auto group = CreateScope<EditorCommandGroup>();
+        group->Description = "Attach " + name;
+        bool attached = false;
+        for (auto target : targets)
+        {
+            if (!target)
+                continue;
+            if (target.HasComponent<ScriptComponent>())
+            {
+                if (!target.GetComponent<ScriptComponent>().ClassName.empty())
+                    continue;
+                group->Add(ComponentPresenceCommand::Capture<ScriptComponent>(m_Context, target, false));
+                target.RemoveComponent<ScriptComponent>();
+            }
+            target.AddComponent<ScriptComponent>().ClassName = name;
+            group->Add(ComponentPresenceCommand::Capture<ScriptComponent>(m_Context, target, true));
+            attached = true;
+        }
+        if (attached)
+            m_CommandHistory->Execute(std::move(group));
+        else
+            HIMII_CORE_WARNING("This entity already has a script. Use the Script field to replace it.");
+    }
+
+    void SceneHierarchyPanel::AcceptScriptDrop(const std::vector<Entity>& targets)
+    {
+        if (auto* payload = ImGui::AcceptDragDropPayload(ScriptSource::DragPayload))
+        {
+            const auto name = ScriptSource::DroppedClass(static_cast<const char*>(payload->Data));
+            if (name.empty())
+                HIMII_CORE_WARNING("No unique Entity class found. Choose a compiled class in the Script field.");
+            else
+                AttachScript(targets, name);
+        }
+    }
+
+    void SceneHierarchyPanel::DrawScriptEntries(const std::string& search)
+    {
+        if (!m_CommandHistory)
+            return;
+        const bool available = std::any_of(m_InspectorTargets.begin(), m_InspectorTargets.end(), [](Entity target)
+        {
+            return !target.HasComponent<ScriptComponent>() || target.GetComponent<ScriptComponent>().ClassName.empty();
+        });
+        if (!available)
+        {
+            if (ContainsCaseInsensitive("Script", search))
+                ImGui::TextDisabled("Script already attached");
+            return;
+        }
+        DisplayAddComponentEntry<ScriptComponent>(m_InspectorTargets.back(), "Script", search);
+        if (!static_cast<uint64_t>(m_UserInterfaceRoot) && ContainsCaseInsensitive("Create C# Script", search) && ImGui::MenuItem("Create C# Script..."))
+        {
+            std::vector<UUID> identifiers;
+            for (auto target : m_InspectorTargets)
+                identifiers.push_back(target.GetUUID());
+            m_CreateScript = [this, scene = m_Context, identifiers](const std::string& name)
+            {
+                if (scene != m_Context || !m_CommandHistory)
+                    return;
+                std::vector<Entity> targets;
+                for (auto identifier : identifiers)
+                    if (Entity target = scene->GetEntityByUUID(identifier))
+                        targets.push_back(target);
+                AttachScript(targets, name);
+            };
+        }
+        for (const auto& name : ScriptEngine::GetEntityClassNames())
+            if (ContainsCaseInsensitive(name, search) && ImGui::MenuItem(name.c_str()))
+                AttachScript(m_InspectorTargets, name);
     }
 
     void SceneHierarchyPanel::DrawAddComponentMenu(Entity entity,
@@ -1104,6 +1248,7 @@ namespace Himii
             context.targets = m_InspectorTargets;
             context.commandHistory = m_CommandHistory;
             context.clipboard = &m_ComponentClipboard;
+            context.userInterfaceDocument = static_cast<uint64_t>(m_UserInterfaceRoot) != 0;
             auto& registry = ComponentInspectorRegistry::Get();
             if (ImGui::MenuItem("Paste Component As New", nullptr, false, registry.PasteAsNew(context, false)))
                 registry.PasteAsNew(context, true);
@@ -1113,13 +1258,14 @@ namespace Himii
         if (std::any_of(m_InspectorTargets.begin(), m_InspectorTargets.end(), [=](Entity target)
             { return target.HasComponent<RectTransformComponent>() != userInterfaceEntity; }))
         {
-            DisplayAddComponentEntry<ScriptComponent>(entity, "Script", searchFilter);
+            DrawScriptEntries(searchFilter);
             DisplayAddComponentEntry<SoundPlayerComponent>(entity, "Sound Player", searchFilter);
             return;
         }
 
         const auto drawRenderingEntries = [this, entity, &searchFilter]()
         {
+            DisplayAddComponentEntry<UserInterfaceScreenComponent>(entity, "UI Screen", searchFilter);
             DisplayAddComponentEntry<CameraComponent>(entity, "Camera", searchFilter);
             DisplayAddComponentEntry<SpriteRendererComponent>(entity, "Sprite Renderer", searchFilter);
             DisplayAddComponentEntry<CircleRendererComponent>(entity, "Circle Renderer", searchFilter);
@@ -1145,7 +1291,7 @@ namespace Himii
         };
         const auto drawScriptingEntries = [this, entity, &searchFilter]()
         {
-            DisplayAddComponentEntry<ScriptComponent>(entity, "Script", searchFilter);
+            DrawScriptEntries(searchFilter);
         };
         const auto drawAudioEntries = [this, entity, &searchFilter]()
         {
@@ -1153,8 +1299,12 @@ namespace Himii
         };
         const auto drawUserInterfaceEntries = [this, entity, &searchFilter]()
         {
-            if (m_InspectorTargets.size() == 1 && !m_Context->FindCanvasEntity())
-                DisplayAddComponentEntry<CanvasComponent>(entity, "Canvas", searchFilter);
+            if (std::none_of(m_InspectorTargets.begin(), m_InspectorTargets.end(),
+                    [](Entity target) { return target.HasComponent<UserInterfaceWidgetComponent>(); }))
+                DisplayAddComponentEntry<UserInterfaceLayoutComponent>(entity, "UI Layout", searchFilter);
+            if (static_cast<uint64_t>(m_UserInterfaceRoot) && std::none_of(m_InspectorTargets.begin(), m_InspectorTargets.end(),
+                    [](Entity target) { return target.HasComponent<CanvasComponent>() || target.HasComponent<UserInterfaceLayoutComponent>(); }))
+                DisplayAddComponentEntry<UserInterfaceWidgetComponent>(entity, "UI Widget", searchFilter);
             DisplayAddComponentEntry<UIImageComponent>(entity, "Image", searchFilter);
             DisplayAddComponentEntry<UITextComponent>(entity, "Text", searchFilter);
             DisplayAddComponentEntry<UIButtonComponent>(entity, "Button", searchFilter);
