@@ -15,6 +15,7 @@
 #include "EngineCore/Core/FileWatcher.h"
 #include "Module/Tilemap/TileMapCoordinateUtility.h"
 #include "Module/Render/Renderer/EditorCamera.h"
+#include "Module/Render/Renderer/Renderer3D.h"
 #include "commands/EditorCommandHistory.h"
 #include "World/World.h"
 
@@ -37,6 +38,18 @@ namespace Himii
         bool OnMouseButtonPressed(MouseButtonPressedEvent &e);
 
         void OnOverlayRender();
+        struct ViewportStatistics
+        {
+            bool ShowFrameRate = false;
+            bool ShowFrameTime = false;
+            bool ShowRendering = false;
+            bool ShowScene = false;
+            Renderer2D::Statistics Rendering2D{};
+            Renderer3D::Statistics Rendering3D{};
+        };
+        void UpdateFrameTiming(Timestep timestep);
+        void DrawStatisticsMenu(ViewportStatistics &statistics);
+        void DrawViewportStatistics(const ViewportStatistics &statistics, const glm::vec2 *bounds);
         void DrawViewportTools();
         void FocusSelection(Entity selectedEntity);
         void AlignCameraToView(Entity selectedEntity);
@@ -183,6 +196,11 @@ namespace Himii
         Ref<Framebuffer> m_GameDisplayFramebuffer;
 
         glm::vec2 m_ViewportSize = {0.0f, 0.0f};
+        ViewportStatistics m_SceneStatistics{true};
+        ViewportStatistics m_GameStatistics{};
+        float m_FrameTimeSum = 0.0f;
+        int m_FrameSampleCount = 0;
+        float m_AverageFrameTime = 0.0f;
         glm::vec2 m_ViewportBounds[2];
         glm::vec2 m_GameViewportPanelSize = {0.0f, 0.0f};
         glm::vec2 m_GameViewportBounds[2];

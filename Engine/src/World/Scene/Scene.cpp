@@ -432,6 +432,8 @@ namespace Himii
         CopyComponent<CircleCollider2DComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
         CopyComponent<SpriteAnimationComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
         CopyComponent<MeshComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
+        CopyComponent<LightComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
+        CopyComponent<EnvironmentComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
         CopyComponent<TilemapComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
         CopyComponent<TilemapCollider2DComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
         CopyComponent<ParticleEmitterComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);

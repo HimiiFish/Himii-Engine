@@ -488,6 +488,10 @@ namespace Himii
                 break;
         }
 
+        // 在选择遮罩、编辑器辅助图形和 Game 视图改变渲染计数之前保存场景数据。
+        m_SceneStatistics.Rendering2D = Renderer2D::GetStatistics();
+        m_SceneStatistics.Rendering3D = Renderer3D::GetStatistics();
+        UpdateFrameTiming(ts);
         HIMII_PROFILE_SCOPE("Renderer Draw");
 
         m_HoveredEntity = {};
@@ -565,6 +569,8 @@ namespace Himii
         }
         EnsureGameDisplayFramebuffer(m_GameTargetResolution.x, m_GameTargetResolution.y);
 
+        Renderer2D::ResetStats();
+        Renderer3D::ResetStats();
         m_GameFramebuffer->Bind();
         Entity primaryCameraEntity = m_ActiveScene->GetPrimaryCameraEntity();
         m_GameViewHasValidPrimaryCamera =
@@ -622,6 +628,8 @@ namespace Himii
                     m_GameTargetResolution.x, m_GameTargetResolution.y,
                     false);
         }
+        m_GameStatistics.Rendering2D = Renderer2D::GetStatistics();
+        m_GameStatistics.Rendering3D = Renderer3D::GetStatistics();
         m_GameFramebuffer->Unbind();
         RenderCameraPreview();
 
@@ -647,6 +655,116 @@ namespace Himii
         }
         m_GameDisplayFramebuffer->Unbind();
     }
+
+    void EditorLayer::UpdateFrameTiming(Timestep timestep)
+    {
+        const float milliseconds = timestep.GetMilliseconds();
+        if (!std::isfinite(milliseconds) || milliseconds <= 0.0f)
+            return;
+
+        m_FrameTimeSum += milliseconds;
+        ++m_FrameSampleCount;
+        if (m_FrameTimeSum >= 250.0f || m_AverageFrameTime == 0.0f)
+        {
+            m_AverageFrameTime = m_FrameTimeSum / m_FrameSampleCount;
+            m_FrameTimeSum = 0.0f;
+            m_FrameSampleCount = 0;
+        }
+    }
+
+    void EditorLayer::DrawStatisticsMenu(ViewportStatistics &statistics)
+    {
+        ImGui::Checkbox("Show FPS", &statistics.ShowFrameRate);
+        ImGui::Checkbox("Frame Time", &statistics.ShowFrameTime);
+        ImGui::SetItemTooltip("Average editor frame time, shared by both views");
+        ImGui::Separator();
+        ImGui::Checkbox("Rendering Stats", &statistics.ShowRendering);
+        ImGui::SetItemTooltip("World rendering in this view, excluding UI and editor overlays");
+        ImGui::Checkbox("Scene Stats", &statistics.ShowScene);
+    }
+
+    void EditorLayer::DrawViewportStatistics(const ViewportStatistics &statistics, const glm::vec2 *bounds)
+    {
+        if (!statistics.ShowFrameRate && !statistics.ShowFrameTime && !statistics.ShowRendering && !statistics.ShowScene)
+            return;
+
+        const float margin = ImGui::GetFontSize() * 0.65f;
+        const float left = bounds[0].x + margin;
+        const float top = bounds[0].y + margin;
+        const float available = bounds[1].x - left - margin;
+        const float spacing = ImGui::GetTextLineHeightWithSpacing();
+        const ImU32 white = IM_COL32(246, 248, 250, 255);
+        const ImU32 gray = IM_COL32(211, 219, 228, 255);
+        auto *drawing = ImGui::GetWindowDrawList();
+        drawing->PushClipRect({bounds[0].x, bounds[0].y}, {bounds[1].x, bounds[1].y}, true);
+        float vertical = top;
+        auto label = [&](float position, const char *text, ImU32 color)
+        {
+            drawing->AddText({position + 1, vertical + 1}, IM_COL32(0, 0, 0, 225), text);
+            drawing->AddText({position, vertical}, color, text);
+        };
+        auto number = [](uint32_t count)
+        {
+            auto text = std::to_string(count);
+            for (int index = static_cast<int>(text.size()) - 3; index > 0; index -= 3)
+                text.insert(index, ",");
+            return text;
+        };
+        const float valueRight = left + std::min(available, ImGui::GetFontSize() * 12.0f);
+        auto row = [&](const char *name, uint32_t count)
+        {
+            const auto text = number(count);
+            label(left, name, gray);
+            const float valueLeft = valueRight - ImGui::CalcTextSize(text.c_str()).x;
+            if (valueLeft < left + ImGui::CalcTextSize(name).x + margin)
+                vertical += spacing;
+            label(std::max(left, valueLeft), text.c_str(), white);
+            vertical += spacing;
+        };
+
+        char timing[48];
+        if (statistics.ShowFrameRate || statistics.ShowFrameTime)
+        {
+            float next = left;
+            if (statistics.ShowFrameRate)
+            {
+                const float rate = m_AverageFrameTime > 0.0f ? 1000.0f / m_AverageFrameTime : 0.0f;
+                ImFormatString(timing, sizeof(timing), "%.0f FPS", rate);
+                const ImU32 color = rate >= 59.5f ? IM_COL32(146, 230, 165, 255)
+                        : rate >= 29.5f ? IM_COL32(255, 207, 110, 255) : IM_COL32(255, 130, 121, 255);
+                label(left, timing, color);
+                next += ImGui::CalcTextSize(timing).x + margin * 1.5f;
+            }
+            if (statistics.ShowFrameTime)
+            {
+                ImFormatString(timing, sizeof(timing), "%.2f ms", m_AverageFrameTime);
+                if (next > left && next + ImGui::CalcTextSize(timing).x > left + available)
+                {
+                    vertical += spacing;
+                    next = left;
+                }
+                label(next, timing, white);
+            }
+            vertical += spacing + margin * 0.5f;
+        }
+        if (statistics.ShowRendering)
+        {
+            const auto &flat = statistics.Rendering2D;
+            const auto &spatial = statistics.Rendering3D;
+            row("Draw calls", flat.DrawCalls + spatial.DrawCalls);
+            row("Vertices", flat.GetTotalVertexCount() + flat.LineVertexCount + spatial.GetTotalVertexCount());
+            row("Triangles", (flat.GetTotalIndexCount() + spatial.GetTotalIndexCount()) / 3);
+            vertical += margin * 0.5f;
+        }
+        if (statistics.ShowScene && m_ActiveScene)
+        {
+            row("Entities", static_cast<uint32_t>(m_ActiveScene->GetAllEntitiesWith<IDComponent>().size()));
+            row("Cameras", static_cast<uint32_t>(m_ActiveScene->GetAllEntitiesWith<CameraComponent>().size()));
+            row("Lights", static_cast<uint32_t>(m_ActiveScene->GetAllEntitiesWith<LightComponent>().size()));
+        }
+        drawing->PopClipRect();
+    }
+
     void EditorLayer::OnImGuiRender()
     {
         HIMII_PROFILE_FUNCTION();
@@ -849,23 +967,6 @@ namespace Himii
             if (!sceneOpenRequest.empty())
                 OpenScene(sceneOpenRequest);
 
-            ImGui::Begin("Stats");
-            auto stats = Himii::Renderer2D::GetStatistics();
-            ImGui::Text("Renderer2D Stats:");
-            ImGui::Text("Draw Calls: %d", stats.DrawCalls);
-            ImGui::Text("Quad Count: %d", stats.QuadCount);
-            ImGui::Text("Vertex Count: %d", stats.GetTotalVertexCount());
-            ImGui::Text("Index Count: %d", stats.GetTotalIndexCount());
-
-            ImGui::Separator();
-            auto stats3D = Himii::Renderer3D::GetStatistics();
-            ImGui::Text("Renderer3D Stats:");
-            ImGui::Text("Draw Calls: %d", stats3D.DrawCalls);
-            ImGui::Text("Vertex Count: %d", stats3D.GetTotalVertexCount());
-            ImGui::Text("Index Count: %d", stats3D.GetTotalIndexCount());
-            ImGui::Text("Face Count: %d", stats3D.GetTotalIndexCount() / 3);
-            ImGui::End();
-
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{0, 0});
             const bool viewportVisible = ImGui::Begin("ViewPort");
             m_SceneViewportVisible = viewportVisible;
@@ -1035,7 +1136,10 @@ namespace Himii
 
             ImGui::PopStyleVar();
             if (viewportVisible)
+            {
                 DrawViewportTools();
+                DrawViewportStatistics(m_SceneStatistics, m_ViewportBounds);
+            }
 
             UI_Toolbar();
 
@@ -1044,7 +1148,7 @@ namespace Himii
 
         if (m_RequestGameViewportFocus)
             ImGui::SetNextWindowFocus();
-        ImGui::Begin("Game");
+        const bool gameVisible = ImGui::Begin("Game");
         m_RequestGameViewportFocus = false;
         const char* resolutionPreview = "1920 x 1080";
         if (m_GameResolutionPreset == GameResolutionPreset::FreeAspect)
@@ -1093,6 +1197,17 @@ namespace Himii
 
         ImGui::SameLine();
         ImGui::Checkbox("Show UI", &m_ShowGameUserInterface);
+        if (ImGui::GetContentRegionAvail().x > ImGui::CalcTextSize("Stats").x
+                + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetItemRectSize().x
+                + ImGui::GetStyle().ItemSpacing.x * 2)
+            ImGui::SameLine();
+        if (ImGui::Button("Stats"))
+            ImGui::OpenPopup("##GameStatistics");
+        if (ImGui::BeginPopup("##GameStatistics"))
+        {
+            DrawStatisticsMenu(m_GameStatistics);
+            ImGui::EndPopup();
+        }
 
         const ImVec2 gameAvailableSize = ImGui::GetContentRegionAvail();
         m_GameViewportPanelSize = {
@@ -1121,6 +1236,8 @@ namespace Himii
                 gameImageMinimum.y + gameImageSize.y};
         m_GameViewportFocused = ImGui::IsWindowFocused();
         m_GameViewportHovered = ImGui::IsWindowHovered();
+        if (gameVisible)
+            DrawViewportStatistics(m_GameStatistics, m_GameViewportBounds);
 
         if (!m_GameViewHasValidPrimaryCamera)
         {
@@ -1980,6 +2097,11 @@ namespace Himii
                                     ImGuiCond_Appearing, ImVec2(1, 0));
             if (ImGui::BeginPopup(settingsPopup))
             {
+                if (ImGui::BeginMenu("Stats"))
+                {
+                    DrawStatisticsMenu(m_SceneStatistics);
+                    ImGui::EndMenu();
+                }
                 ImGui::SeparatorText("Gizmos");
                 ImGui::Checkbox("Physics colliders", &m_ShowPhysicsColliders);
                 ImGui::Checkbox("Selected light", &m_ShowLightGizmos);
