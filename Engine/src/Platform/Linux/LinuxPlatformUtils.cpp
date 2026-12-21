@@ -280,6 +280,22 @@ namespace Himii {
         return true;
     }
 
+    bool PlatformProcess::MoveToTrash(const std::filesystem::path& path, std::string& errorMessage)
+    {
+        errorMessage.clear();
+        const auto program = FindProgram("gio");
+        if (!path.is_absolute() || program.empty())
+        {
+            errorMessage = "Moving files to Trash requires an absolute path and the gio utility.";
+            return false;
+        }
+        if (StartProgram(program, {"trash", "--", path.u8string()}, &errorMessage))
+            return true;
+        if (errorMessage.empty())
+            errorMessage = "The system could not move this item to Trash.";
+        return false;
+    }
+
     bool PlatformProcess::OpenDirectory(const std::filesystem::path& directory)
     {
         return StartProgram(FindProgram("xdg-open"), {directory.u8string()});

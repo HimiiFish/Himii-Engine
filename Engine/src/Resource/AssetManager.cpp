@@ -1,5 +1,6 @@
 #include "Resource/AssetManager.h"
 #include "EngineCore/Core/Log.h"
+#include "EngineCore/Utils/PlatformUtils.h"
 #include "Project/Project.h"
 #include "Module/Render/RenderCore/Texture.h"
 #include "Module/Render/Mesh/MaterialAsset.h"
@@ -379,6 +380,114 @@ namespace Himii
                 std::filesystem::remove(target, cleanupError);
             return false;
         }
+    }
+
+    bool AssetManager::DeleteAssets(const std::vector<std::filesystem::path>& paths, std::string& errorMessage)
+    {
+        errorMessage.clear();
+        if (!Project::GetActive() || paths.empty())
+        {
+            errorMessage = "Select files or folders in the active project.";
+            return false;
+        }
+
+        struct TrashItem
+        {
+            std::filesystem::path RelativePath;
+            std::filesystem::path AbsolutePath;
+            std::filesystem::path MetadataPath;
+        };
+        bool registryChanged = false;
+        try
+        {
+            const auto root = std::filesystem::canonical(Project::GetAssetDirectory());
+            std::vector<TrashItem> items;
+            auto sorted = paths;
+            std::sort(sorted.begin(), sorted.end());
+            for (const auto& path : sorted)
+            {
+                if (path.has_root_path() || !path.has_filename() || path != path.lexically_normal()
+                    || path == "." || std::find(path.begin(), path.end(), "..") != path.end()
+                    || NormalizePathExtensionString(path) == ".meta")
+                    throw std::runtime_error("Invalid asset selection: " + path.u8string());
+
+                const auto absolute = root / path;
+                if (std::filesystem::is_symlink(absolute) || std::filesystem::canonical(absolute) != absolute
+                    || (!std::filesystem::is_regular_file(absolute) && !std::filesystem::is_directory(absolute)))
+                    throw std::runtime_error("Choose a file or folder inside Assets: " + path.u8string());
+
+                // 递归搜索结果可能同时选中父目录和其中的资源，父目录只回收一次。
+                if (!items.empty())
+                {
+                    const auto suffix = path.lexically_relative(items.back().RelativePath);
+                    if (!suffix.empty() && *suffix.begin() != "..")
+                        continue;
+                }
+                TrashItem item{path, absolute, {}};
+                if (std::filesystem::is_regular_file(absolute))
+                {
+                    const auto metadata = TextureImportSerializer::GetMetaPath(absolute);
+                    const auto status = std::filesystem::symlink_status(metadata);
+                    if (std::filesystem::exists(status))
+                    {
+                        if (!std::filesystem::is_regular_file(status))
+                            throw std::runtime_error("Invalid metadata file: " + metadata.u8string());
+                        item.MetadataPath = metadata;
+                    }
+                }
+                items.push_back(std::move(item));
+            }
+
+            for (const auto& item : items)
+            {
+                std::string failure;
+                const bool moved = PlatformProcess::MoveToTrash(item.AbsolutePath, failure);
+                if (std::filesystem::exists(std::filesystem::symlink_status(item.AbsolutePath)))
+                {
+                    errorMessage = item.RelativePath.u8string() + ": " +
+                        (failure.empty() ? "The item is still on disk." : failure);
+                    break;
+                }
+
+                // 系统回收站不提供跨文件事务，按实际移走的路径更新登记表。
+                for (auto iterator = m_AssetRegistry.begin(); iterator != m_AssetRegistry.end();)
+                {
+                    const auto suffix = iterator->second.FilePath.lexically_relative(item.RelativePath);
+                    if (suffix.empty() || *suffix.begin() == "..")
+                    {
+                        ++iterator;
+                        continue;
+                    }
+                    const auto handle = iterator->first;
+                    UnregisterSpritesForTexture(handle);
+                    m_TextureImportData.erase(handle);
+                    m_LoadedAssets.erase(handle);
+                    m_FailedAssetLoadHandles.erase(handle);
+                    iterator = m_AssetRegistry.erase(iterator);
+                    registryChanged = true;
+                }
+                if (!moved)
+                {
+                    errorMessage = item.RelativePath.u8string() + ": " + failure;
+                    break;
+                }
+                if (!item.MetadataPath.empty()
+                    && (!PlatformProcess::MoveToTrash(item.MetadataPath, failure)
+                        || std::filesystem::exists(item.MetadataPath)))
+                {
+                    errorMessage = "Asset moved, but its metadata could not be recycled: "
+                        + item.MetadataPath.u8string() + " " + failure;
+                    break;
+                }
+            }
+        }
+        catch (const std::exception& exception)
+        {
+            errorMessage = exception.what();
+        }
+        if (registryChanged && !WriteAssetRegistry())
+            errorMessage += "\nCould not save the updated asset registry. Save the project again.";
+        return errorMessage.empty();
     }
 
     bool AssetManager::IsAssetHandleValid(AssetHandle handle) const

@@ -5,6 +5,7 @@
 #include "EngineCore/Core/Core.h"
 
 #include <map>
+#include <vector>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -35,6 +36,9 @@ namespace Himii
         /// 在同一目录复制单个资源文件，为副本和纹理切片分配独立标识。目标必须不存在。
         bool DuplicateAsset(const std::filesystem::path& source, const std::filesystem::path& destination,
                             std::string& errorMessage);
+
+        /// 将资产目录内的相对路径及旁路文件移入回收站。部分失败时仍同步已移走的资产。
+        bool DeleteAssets(const std::vector<std::filesystem::path>& paths, std::string& errorMessage);
 
         /// 仅查找 Registry，不创建新条目。
         AssetHandle FindAssetHandleByFilePath(const std::filesystem::path &filepath) const;

@@ -38,6 +38,8 @@ namespace Himii
         static void ShutdownScriptBuild();
         /// 在系统文件管理器中打开已有目录，返回启动是否成功。
         static bool OpenDirectory(const std::filesystem::path& directory);
+        /// 请求系统将绝对路径移入回收站。系统无法回收时返回失败，不尝试永久删除。
+        static bool MoveToTrash(const std::filesystem::path& path, std::string& errorMessage);
         static std::filesystem::path GetExecutableDirectory();
         static void SetDynamicLibrarySearchDirectory(const std::filesystem::path &directory);
         static bool SetEnvironmentVariableValue(const std::string &name, const std::string &value);

@@ -36,6 +36,11 @@ namespace Himii
         {
             m_OnScriptRenamed = std::move(callback);
         }
+        /// 通知编辑器已移入回收站的文件或目录，路径为项目内的绝对路径。
+        void SetOnAssetDeleted(std::function<void(const std::filesystem::path&)> callback)
+        {
+            m_OnAssetDeleted = std::move(callback);
+        }
         void SetOnScriptChanged(std::function<void()> callback) { m_OnScriptChanged = std::move(callback); }
         void SetPrefabDropEnabled(bool enabled) { m_PrefabDropEnabled = enabled; }
 
@@ -155,6 +160,9 @@ namespace Himii
         void Navigate(const std::filesystem::path& directory);
         void RebuildEntries();
         void OpenItem(const std::filesystem::path& path);
+        void RequestDeletion();
+        void DrawDeletionConfirmation();
+        void DeleteSelection();
         void DuplicateSelection(bool includeScripts = false);
         void BeginRename(const std::filesystem::path& path);
         void FinishRename();
@@ -181,6 +189,7 @@ namespace Himii
 
         std::function<void(const std::filesystem::path&, const std::filesystem::path&)> m_OnAssetRenamed;
         std::vector<BrowserEntry> m_Entries;
+        std::function<void(const std::filesystem::path&)> m_OnAssetDeleted;
         std::vector<std::filesystem::path> m_Recent;
         std::set<std::filesystem::path> m_Favorites, m_Selection;
         std::filesystem::path m_SelectionAnchor, m_RenamePath, m_PendingDirectory;
@@ -193,6 +202,8 @@ namespace Himii
         bool m_HasFocus = false;
         bool m_FocusRename = false;
         bool m_ConfirmScriptCopy = false;
+        bool m_ConfirmDeletion = false;
+        std::vector<std::filesystem::path> m_PendingDeletion;
         bool m_RefreshEntries = true;
         bool m_RefreshPreviews = false;
         std::filesystem::path m_PendingReveal;

@@ -281,6 +281,16 @@ namespace Himii
                     }
                 });
                 m_ContentBrowserPanel.SetOnScriptChanged([this]() { MarkScriptsDirtyFromWatcher(); });
+                m_ContentBrowserPanel.SetOnAssetDeleted([this](const std::filesystem::path& deleted)
+                {
+                    // 保留当前场景的内存内容，再次保存时由用户选择路径。
+                    const auto suffix = m_EditorScenePath.lexically_relative(deleted);
+                    if (!suffix.empty() && *suffix.begin() != "..")
+                    {
+                        m_EditorScenePath.clear();
+                        UpdateMainWindowTitle();
+                    }
+                });
                 m_ContentBrowserPanel.SetOnAssetRenamed([this](const std::filesystem::path& original,
                                                                const std::filesystem::path& destination)
                 {
@@ -848,7 +858,13 @@ namespace Himii
                 {
                     if (keyboard.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false))
                         OnDuplicateEntity();
-                    else if (ImGui::IsKeyPressed(ImGuiKey_Delete, false))
+                }
+                if (ImGui::IsKeyPressed(ImGuiKey_Delete, false))
+                {
+                    // 面板尚未绘制，直接读取当前焦点，避免切换窗口时删除其他面板的选中项。
+                    const ImGuiWindow* focused = ImGui::GetCurrentContext()->NavWindow;
+                    if (focused && (focused->RootWindow == ImGui::FindWindowByName("Scene Hierarchy")
+                        || focused->RootWindow == ImGui::FindWindowByName("ViewPort")))
                         m_SceneHierarchyPanel.DeleteSelection();
                 }
             }

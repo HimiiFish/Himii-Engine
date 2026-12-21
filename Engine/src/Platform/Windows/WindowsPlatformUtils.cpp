@@ -9,6 +9,7 @@
 #include <sstream>
 #include <mutex>
 #include <shlobj.h>
+#include <wrl.h>
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
 
@@ -240,6 +241,66 @@ namespace Himii
         }
         CloseHandle(process.hProcess);
         return status == 0;
+    }
+
+    namespace
+    {
+        // Shell 在目标卷不支持回收时可能改为永久删除，必须在执行前拒绝该操作。
+        class RecycleOnlySink final : public Microsoft::WRL::RuntimeClass<
+            Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IFileOperationProgressSink>
+        {
+        public:
+            HRESULT STDMETHODCALLTYPE PreDeleteItem(DWORD flags, IShellItem*) override
+            {
+                return (flags & TSF_DELETE_RECYCLE_IF_POSSIBLE) ? S_OK : E_ABORT;
+            }
+            HRESULT STDMETHODCALLTYPE PostDeleteItem(DWORD, IShellItem*, HRESULT result, IShellItem*) override
+            {
+                Result = result;
+                return S_OK;
+            }
+            HRESULT Result = E_ABORT;
+            HRESULT STDMETHODCALLTYPE StartOperations() override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE FinishOperations(HRESULT) override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE PreRenameItem(DWORD, IShellItem*, LPCWSTR) override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE PostRenameItem(DWORD, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE PreMoveItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE PostMoveItem(DWORD, IShellItem*, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE PreCopyItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE PostCopyItem(DWORD, IShellItem*, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE PreNewItem(DWORD, IShellItem*, LPCWSTR) override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE PostNewItem(DWORD, IShellItem*, LPCWSTR, LPCWSTR, DWORD, HRESULT, IShellItem*) override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE UpdateProgress(UINT, UINT) override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE ResetTimer() override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE PauseTimer() override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE ResumeTimer() override { return S_OK; }
+        };
+    }
+
+    bool PlatformProcess::MoveToTrash(const std::filesystem::path& path, std::string& errorMessage)
+    {
+        errorMessage = "Windows could not move this item to the Recycle Bin.";
+        if (!path.is_absolute() || FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)))
+            return false;
+        struct Apartment
+        {
+            ~Apartment() { CoUninitialize(); }
+        } apartment;
+
+        Microsoft::WRL::ComPtr<IFileOperation> operation;
+        Microsoft::WRL::ComPtr<IShellItem> item;
+        auto sink = Microsoft::WRL::Make<RecycleOnlySink>();
+        BOOL aborted = FALSE;
+        if (!sink || FAILED(CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_INPROC_SERVER,
+                                             IID_PPV_ARGS(&operation)))
+            || FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&item)))
+            || FAILED(operation->SetOperationFlags(FOFX_RECYCLEONDELETE | FOF_ALLOWUNDO | FOF_NO_UI))
+            || FAILED(operation->DeleteItem(item.Get(), sink.Get()))
+            || FAILED(operation->PerformOperations())
+            || FAILED(operation->GetAnyOperationsAborted(&aborted)) || aborted || FAILED(sink->Result))
+            return false;
+        errorMessage.clear();
+        return true;
     }
 
     bool PlatformProcess::OpenDirectory(const std::filesystem::path& directory)

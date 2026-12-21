@@ -516,6 +516,104 @@ namespace Himii
             m_OnScriptChanged();
     }
 
+    void ContentBrowserPanel::RequestDeletion()
+    {
+        if (m_Selection.empty() || !m_RenamePath.empty())
+            return;
+        m_PendingDeletion.assign(m_Selection.begin(), m_Selection.end());
+        m_ConfirmDeletion = true;
+    }
+
+    void ContentBrowserPanel::DrawDeletionConfirmation()
+    {
+        if (m_ConfirmDeletion)
+        {
+            ImGui::OpenPopup("Delete");
+            m_ConfirmDeletion = false;
+        }
+        if (!ImGui::BeginPopupModal("Delete", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+            return;
+        const float unit = ImGui::GetFontSize();
+        const float width = 21 * unit;
+        ImGui::TextUnformatted("确认删除资源？");
+
+        ImGui::Spacing();
+        const bool scroll = m_PendingDeletion.size() > 5;
+        if (scroll)
+            ImGui::BeginChild("Selected assets", {width, 5 * ImGui::GetTextLineHeightWithSpacing()});
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + (scroll ? ImGui::GetContentRegionAvail().x : width));
+        for (const auto& path : m_PendingDeletion)
+            ImGui::TextUnformatted(path.lexically_relative(m_BaseDirectory).generic_u8string().c_str());
+        ImGui::PopTextWrapPos();
+        if (scroll)
+            ImGui::EndChild();
+
+        ImGui::Spacing();
+        ImGui::Spacing();
+        const float buttonWidth = 5 * unit;
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + width - 2 * buttonWidth - ImGui::GetStyle().ItemSpacing.x);
+        if (ImGui::Button("OK", {buttonWidth, 0}))
+        {
+            DeleteSelection();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", {buttonWidth, 0}) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        {
+            m_PendingDeletion.clear();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SetItemDefaultFocus();
+        ImGui::EndPopup();
+    }
+
+    void ContentBrowserPanel::DeleteSelection()
+    {
+        auto manager = ResourceSystem::GetAssetManager();
+        if (!manager || m_PendingDeletion.empty())
+            return;
+        std::vector<std::filesystem::path> relativePaths;
+        std::set<std::filesystem::path> scriptSources;
+        for (const auto& path : m_PendingDeletion)
+        {
+            relativePaths.push_back(path.lexically_relative(m_BaseDirectory));
+            std::error_code error;
+            if (std::filesystem::is_directory(path, error) || Lowercase(path.extension().u8string()) == ".cs")
+                scriptSources.insert(path);
+        }
+        manager->DeleteAssets(relativePaths, m_OperationError);
+        bool scriptsChanged = false;
+        for (const auto& path : m_PendingDeletion)
+        {
+            std::error_code error;
+            const auto status = std::filesystem::symlink_status(path, error);
+            if (status.type() != std::filesystem::file_type::not_found)
+                continue;
+            m_Selection.erase(path);
+            auto removed = [&](const std::filesystem::path& candidate)
+            {
+                const auto suffix = candidate.lexically_relative(path);
+                return !suffix.empty() && *suffix.begin() != "..";
+            };
+            m_Recent.erase(std::remove_if(m_Recent.begin(), m_Recent.end(), removed), m_Recent.end());
+            for (auto iterator = m_Favorites.begin(); iterator != m_Favorites.end();)
+            {
+                if (removed(*iterator))
+                    iterator = m_Favorites.erase(iterator);
+                else
+                    ++iterator;
+            }
+            if (m_OnAssetDeleted)
+                m_OnAssetDeleted(path);
+            scriptsChanged |= scriptSources.count(path) != 0;
+        }
+        m_SelectionAnchor.clear();
+        m_PendingDeletion.clear();
+        Refresh();
+        if (scriptsChanged && m_OnScriptChanged)
+            m_OnScriptChanged();
+    }
+
     void ContentBrowserPanel::DuplicateSelection(bool includeScripts)
     {
         auto manager = ResourceSystem::GetAssetManager();
@@ -921,6 +1019,8 @@ namespace Himii
                 BeginRename(path);
             if (!entry.Directory && ImGui::MenuItem("Duplicate", "Ctrl+D"))
                 DuplicateSelection();
+            if (ImGui::MenuItem("Delete...", "Delete", false, !m_Selection.empty()))
+                RequestDeletion();
             if (m_Favorites.count(path))
             {
                 if (ImGui::MenuItem("Remove from Favorites"))
@@ -954,6 +1054,8 @@ namespace Himii
         if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput
             && m_RenamePath.empty() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup))
         {
+            if (!ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Delete, false))
+                RequestDeletion();
             if (m_Selection.size() == 1 && ImGui::IsKeyPressed(ImGuiKey_F2, false))
                 BeginRename(*m_Selection.begin());
             if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false))
@@ -1137,6 +1239,7 @@ namespace Himii
             Navigate(m_PendingDirectory);
             m_PendingDirectory.clear();
         }
+        DrawDeletionConfirmation();
         if (m_ConfirmScriptCopy)
         {
             ImGui::OpenPopup("Duplicate scripts?");
@@ -1635,6 +1738,8 @@ namespace Himii
             m_PendingDirectory.clear();
             m_ConfirmScriptCopy = false;
             m_OperationError.clear();
+            m_ConfirmDeletion = false;
+            m_PendingDeletion.clear();
             m_Entries.clear();
             Navigate(m_BaseDirectory);
         }
