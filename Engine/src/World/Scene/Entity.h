@@ -19,6 +19,7 @@ namespace Himii
                 SpriteRendererComponent, CircleRendererComponent, CameraComponent, ScriptComponent,
                 MeshComponent, LightComponent, EnvironmentComponent, TilemapComponent,
                 TilemapCollider2DComponent, UIImageComponent, UITextComponent,
+                UIToggleComponent, UISliderComponent, UIInputFieldComponent, UIDropdownComponent, UIScrollViewComponent,
                 UserInterfaceScreenComponent, UserInterfaceWidgetComponent, UserInterfaceLayoutComponent>;
         // 这些组件必须在 Scene.cpp 提供对应的运行时状态重置函数。
         using StatefulComponents = entt::type_list<

@@ -17,6 +17,12 @@ namespace Himii
         {
         }
 
+        void OnEvent(Event& event) override
+        {
+            if (m_ActiveScene && m_ActiveScene->QueueUserInterfaceEvent(event))
+                event.Handled = true;
+        }
+
         void OnAttach() override
         {
             std::filesystem::path projectFile;

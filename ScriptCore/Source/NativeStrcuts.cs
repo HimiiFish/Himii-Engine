@@ -141,6 +141,19 @@ namespace HimiiEngine
         public IntPtr UIText_GetFontSize;
         public IntPtr UIText_SetFontSize;
 
+        public IntPtr Control_Has;
+        public IntPtr Control_GetInteractable;
+        public IntPtr Control_SetInteractable;
+        public IntPtr Toggle_Get;
+        public IntPtr Toggle_Set;
+        public IntPtr Slider_Get;
+        public IntPtr Slider_Set;
+        public IntPtr InputField_Get;
+        public IntPtr InputField_Set;
+        public IntPtr Dropdown_Get;
+        public IntPtr Dropdown_Set;
+        public IntPtr ScrollView_Get;
+        public IntPtr ScrollView_Set;
         public IntPtr UIButton_GetInteractable;
         public IntPtr UIButton_SetInteractable;
         public IntPtr UIButton_GetIsPointerInside;

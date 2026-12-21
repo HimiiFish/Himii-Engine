@@ -142,6 +142,19 @@ namespace Himii
         void *UIText_GetFontSize;
         void *UIText_SetFontSize;
 
+        void *Control_Has;
+        void *Control_GetInteractable;
+        void *Control_SetInteractable;
+        void *Toggle_Get;
+        void *Toggle_Set;
+        void *Slider_Get;
+        void *Slider_Set;
+        void *InputField_Get;
+        void *InputField_Set;
+        void *Dropdown_Get;
+        void *Dropdown_Set;
+        void *ScrollView_Get;
+        void *ScrollView_Set;
         void *UIButton_GetInteractable;
         void *UIButton_SetInteractable;
         void *UIButton_GetIsPointerInside;

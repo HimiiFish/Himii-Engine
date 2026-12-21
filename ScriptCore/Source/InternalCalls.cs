@@ -88,6 +88,8 @@ namespace HimiiEngine
         internal delegate float UITextGetFontSizeDelegate(ulong entityID);
         internal delegate void UITextSetFontSizeDelegate(ulong entityID, float fontSize);
 
+        internal delegate byte ControlHasDelegate(ulong identifier, int kind);
+        internal delegate void DropdownSetDelegate(ulong identifier, int selection);
         internal delegate byte UIButtonGetBoolDelegate(ulong entityID);
         internal delegate void UIButtonSetInteractableDelegate(ulong entityID, byte interactable);
 
@@ -206,6 +208,19 @@ namespace HimiiEngine
         internal static UITextGetFontSizeDelegate UIText_GetFontSize;
         internal static UITextSetFontSizeDelegate UIText_SetFontSize;
 
+        internal static ControlHasDelegate Control_Has;
+        internal static UIButtonGetBoolDelegate Control_GetInteractable;
+        internal static UIButtonSetInteractableDelegate Control_SetInteractable;
+        internal static UIButtonGetBoolDelegate Toggle_Get;
+        internal static UIButtonSetInteractableDelegate Toggle_Set;
+        internal static UITextGetFontSizeDelegate Slider_Get;
+        internal static UITextSetFontSizeDelegate Slider_Set;
+        internal static UITextGetTextDelegate InputField_Get;
+        internal static UITextSetTextDelegate InputField_Set;
+        internal static EntityGetChildCountDelegate Dropdown_Get;
+        internal static DropdownSetDelegate Dropdown_Set;
+        internal static UITextGetFontSizeDelegate ScrollView_Get;
+        internal static UITextSetFontSizeDelegate ScrollView_Set;
         internal static UIButtonGetBoolDelegate UIButton_GetInteractable;
         internal static UIButtonSetInteractableDelegate UIButton_SetInteractable;
         internal static UIButtonGetBoolDelegate UIButton_GetIsPointerInside;
@@ -378,6 +393,19 @@ namespace HimiiEngine
             UIText_SetFontSize =
                 Marshal.GetDelegateForFunctionPointer<UITextSetFontSizeDelegate>(funcs.UIText_SetFontSize);
 
+            Control_Has = Marshal.GetDelegateForFunctionPointer<ControlHasDelegate>(funcs.Control_Has);
+            Control_GetInteractable = Marshal.GetDelegateForFunctionPointer<UIButtonGetBoolDelegate>(funcs.Control_GetInteractable);
+            Control_SetInteractable = Marshal.GetDelegateForFunctionPointer<UIButtonSetInteractableDelegate>(funcs.Control_SetInteractable);
+            Toggle_Get = Marshal.GetDelegateForFunctionPointer<UIButtonGetBoolDelegate>(funcs.Toggle_Get);
+            Toggle_Set = Marshal.GetDelegateForFunctionPointer<UIButtonSetInteractableDelegate>(funcs.Toggle_Set);
+            Slider_Get = Marshal.GetDelegateForFunctionPointer<UITextGetFontSizeDelegate>(funcs.Slider_Get);
+            Slider_Set = Marshal.GetDelegateForFunctionPointer<UITextSetFontSizeDelegate>(funcs.Slider_Set);
+            InputField_Get = Marshal.GetDelegateForFunctionPointer<UITextGetTextDelegate>(funcs.InputField_Get);
+            InputField_Set = Marshal.GetDelegateForFunctionPointer<UITextSetTextDelegate>(funcs.InputField_Set);
+            Dropdown_Get = Marshal.GetDelegateForFunctionPointer<EntityGetChildCountDelegate>(funcs.Dropdown_Get);
+            Dropdown_Set = Marshal.GetDelegateForFunctionPointer<DropdownSetDelegate>(funcs.Dropdown_Set);
+            ScrollView_Get = Marshal.GetDelegateForFunctionPointer<UITextGetFontSizeDelegate>(funcs.ScrollView_Get);
+            ScrollView_Set = Marshal.GetDelegateForFunctionPointer<UITextSetFontSizeDelegate>(funcs.ScrollView_Set);
             UIButton_GetInteractable =
                 Marshal.GetDelegateForFunctionPointer<UIButtonGetBoolDelegate>(funcs.UIButton_GetInteractable);
             UIButton_SetInteractable =

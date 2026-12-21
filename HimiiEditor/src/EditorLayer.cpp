@@ -1256,6 +1256,12 @@ namespace Himii
         if (IsBuildPipelineBusy())
             return;
 
+        if (m_SceneState == SceneState::Play && m_GameViewportHovered && m_ShowGameUserInterface
+            && m_ActiveScene && m_ActiveScene->QueueUserInterfaceEvent(event))
+        {
+            event.Handled = true;
+            return;
+        }
         m_CameraController.OnEvent(event);
         if (m_ViewportHovered)
             m_EditorCamera.OnEvent(event);

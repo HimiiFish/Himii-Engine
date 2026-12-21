@@ -26,6 +26,17 @@ namespace Himii
         HIMII_CORE_ASSERT(false, "Unknown severity level!");
     }
 
+    void OpenGLRendererAPI::SetScissor(bool enabled, int x, int y, int width, int height)
+    {
+        if (enabled)
+        {
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(x, y, width, height);
+        }
+        else
+            glDisable(GL_SCISSOR_TEST);
+    }
+
     void OpenGLRendererAPI::Init()
     {
         HIMII_PROFILE_FUNCTION();

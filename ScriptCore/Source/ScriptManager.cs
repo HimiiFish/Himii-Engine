@@ -380,6 +380,13 @@ namespace HimiiEngine
         }
 
         [UnmanagedCallersOnly]
+        public static void InvokeControlChanged(ulong entityIdentifier)
+        {
+            try { ValueControl.Dispatch(entityIdentifier); }
+            catch (Exception exception) { Console.WriteLine($"[C# Error] {exception.Message}"); }
+        }
+
+        [UnmanagedCallersOnly]
         public static void InvokeButtonOnClick(ulong entityIdentifier)
         {
             try
@@ -397,6 +404,7 @@ namespace HimiiEngine
         {
             try
             {
+                ValueControl.Clear(entityIdentifier);
                 Button.ClearOnClick(entityIdentifier);
             }
             catch (Exception exception)
@@ -410,6 +418,7 @@ namespace HimiiEngine
         {
             try
             {
+                ValueControl.ClearAll();
                 Button.ClearAllOnClick();
             }
             catch (Exception exception)

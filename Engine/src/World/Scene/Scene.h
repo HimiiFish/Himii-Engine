@@ -15,6 +15,7 @@
 
 namespace Himii
 {
+    class Event;
     class Entity;
     class World;
     struct CameraComponent;
@@ -59,6 +60,8 @@ namespace Himii
             bool PrimaryButtonReleasedThisFrame = false;
         };
 
+        /// 将窗口的字符、编辑键和滚轮事件交给当前游戏界面。
+        bool QueueUserInterfaceEvent(Event& event);
         void SetUserInterfacePointerInput(const UserInterfacePointerFrameInput &input);
         bool WasUserInterfacePointerHandled() const { return m_UserInterfacePointerHandled; }
 
@@ -167,6 +170,9 @@ namespace Himii
             bool Valid = false;
             glm::vec2 Size{0.0f};
             glm::mat4 WorldTransform{1.0f};
+            /// 画布逻辑坐标中的祖先滚动窗口交集。
+            bool Clipped = false;
+            glm::vec4 Clip{0};
         };
 
         struct LayoutChild
@@ -189,7 +195,7 @@ namespace Himii
 
         /// 向当前离屏目标绘制已排版的界面，不更新输入或脚本。原点位于左下角。
         static void RenderUserInterfacePreview(const std::vector<UserInterfacePreviewItem>& items,
-                                               glm::vec2 size, glm::vec2 center, float scale,
+                                               glm::vec2 size, glm::vec2 center, float scale, glm::vec2 pixelRatio,
                                                const glm::vec4& background);
 
         CanvasLayoutContext GetCanvasLayoutContext(float targetWidth, float targetHeight) const;
@@ -302,7 +308,8 @@ namespace Himii
         void PrepareUserInterfaceFonts();
         void RenderUIElements(Entity canvas,
                 const glm::mat4& designToTargetMatrix, float targetWidth, float targetHeight);
-        Entity HitTestUserInterfaceButton(Entity canvas,
+        void ProcessControlInput(Entity hit, float width, float height);
+        Entity HitTestUserInterfaceControl(Entity canvas,
                 float targetWidth, float targetHeight, const glm::vec2 &pointerInTargetPixels) const;
         bool IsPointInsideResolvedRect(
                 const ResolvedRectTransform &resolvedRectTransform,
@@ -319,6 +326,15 @@ namespace Himii
 
         UserInterfacePointerFrameInput m_UserInterfacePointerInput{};
         bool m_UserInterfacePointerHandled = false;
+        UUID m_FocusedControl = 0;
+        UUID m_DraggedControl = 0;
+        size_t m_TextCursor = 0;
+        int m_FirstOption = 0;
+        int m_HighlightedOption = 0;
+        float m_ScrollWheel = 0;
+        float m_ScrollGrabPosition = 0;
+        bool m_DraggingScrollbar = false;
+        std::vector<int> m_TextEvents;
         UUID m_UserInterfaceHoverEntityIdentifier = 0;
         UUID m_UserInterfacePressedEntityIdentifier = 0;
 

@@ -572,6 +572,60 @@ namespace Himii
             out << YAML::EndMap; // UITextComponent
         }
 
+        if (entity.HasComponent<UIToggleComponent>())
+        {
+            const auto& control = entity.GetComponent<UIToggleComponent>();
+            out << YAML::Key << "UIToggleComponent" << YAML::Value << YAML::BeginMap;
+            out << YAML::Key << "Interactable" << YAML::Value << control.Interactable;
+            out << YAML::Key << "IsOn" << YAML::Value << control.IsOn;
+            out << YAML::Key << "Label" << YAML::Value << control.Label;
+            out << YAML::Key << "Accent" << YAML::Value << control.Accent;
+            out << YAML::EndMap;
+        }
+        if (entity.HasComponent<UISliderComponent>())
+        {
+            const auto& control = entity.GetComponent<UISliderComponent>();
+            out << YAML::Key << "UISliderComponent" << YAML::Value << YAML::BeginMap;
+            out << YAML::Key << "Interactable" << YAML::Value << control.Interactable;
+            out << YAML::Key << "Minimum" << YAML::Value << control.Minimum;
+            out << YAML::Key << "Maximum" << YAML::Value << control.Maximum;
+            out << YAML::Key << "Value" << YAML::Value << control.Value;
+            out << YAML::Key << "WholeNumbers" << YAML::Value << control.WholeNumbers;
+            out << YAML::Key << "Vertical" << YAML::Value << control.Vertical;
+            out << YAML::Key << "Accent" << YAML::Value << control.Accent;
+            out << YAML::EndMap;
+        }
+        if (entity.HasComponent<UIInputFieldComponent>())
+        {
+            const auto& control = entity.GetComponent<UIInputFieldComponent>();
+            out << YAML::Key << "UIInputFieldComponent" << YAML::Value << YAML::BeginMap;
+            out << YAML::Key << "Interactable" << YAML::Value << control.Interactable;
+            out << YAML::Key << "Text" << YAML::Value << control.Text;
+            out << YAML::Key << "Placeholder" << YAML::Value << control.Placeholder;
+            out << YAML::Key << "CharacterLimit" << YAML::Value << control.CharacterLimit;
+            out << YAML::Key << "Accent" << YAML::Value << control.Accent;
+            out << YAML::EndMap;
+        }
+        if (entity.HasComponent<UIDropdownComponent>())
+        {
+            const auto& control = entity.GetComponent<UIDropdownComponent>();
+            out << YAML::Key << "UIDropdownComponent" << YAML::Value << YAML::BeginMap;
+            out << YAML::Key << "Interactable" << YAML::Value << control.Interactable;
+            out << YAML::Key << "Options" << YAML::Value << control.Options;
+            out << YAML::Key << "SelectedIndex" << YAML::Value << control.SelectedIndex;
+            out << YAML::Key << "Accent" << YAML::Value << control.Accent;
+            out << YAML::EndMap;
+        }
+        if (entity.HasComponent<UIScrollViewComponent>())
+        {
+            const auto& control = entity.GetComponent<UIScrollViewComponent>();
+            out << YAML::Key << "UIScrollViewComponent" << YAML::Value << YAML::BeginMap;
+            out << YAML::Key << "Interactable" << YAML::Value << control.Interactable;
+            out << YAML::Key << "ContentHeight" << YAML::Value << control.ContentHeight;
+            out << YAML::Key << "Offset" << YAML::Value << control.Offset;
+            out << YAML::Key << "ScrollSpeed" << YAML::Value << control.ScrollSpeed;
+            out << YAML::EndMap;
+        }
         if (entity.HasComponent<UIButtonComponent>())
         {
             out << YAML::Key << "UIButtonComponent";
@@ -1120,6 +1174,50 @@ namespace Himii
                 textComp.FontAsset = Font::GetDefault();
         }
 
+        if (const auto control = entity["UIToggleComponent"])
+        {
+            auto& component = deserializedEntity.AddComponent<UIToggleComponent>();
+            component.Interactable = control["Interactable"].as<bool>();
+            component.IsOn = control["IsOn"].as<bool>();
+            component.Label = control["Label"].as<std::string>();
+            component.Accent = control["Accent"].as<glm::vec4>();
+        }
+        if (const auto control = entity["UISliderComponent"])
+        {
+            auto& component = deserializedEntity.AddComponent<UISliderComponent>();
+            component.Interactable = control["Interactable"].as<bool>();
+            component.Minimum = control["Minimum"].as<float>();
+            component.Maximum = control["Maximum"].as<float>();
+            component.Value = control["Value"].as<float>();
+            component.WholeNumbers = control["WholeNumbers"].as<bool>();
+            component.Vertical = control["Vertical"].as<bool>();
+            component.Accent = control["Accent"].as<glm::vec4>();
+        }
+        if (const auto control = entity["UIInputFieldComponent"])
+        {
+            auto& component = deserializedEntity.AddComponent<UIInputFieldComponent>();
+            component.Interactable = control["Interactable"].as<bool>();
+            component.Text = control["Text"].as<std::string>();
+            component.Placeholder = control["Placeholder"].as<std::string>();
+            component.CharacterLimit = control["CharacterLimit"].as<int>();
+            component.Accent = control["Accent"].as<glm::vec4>();
+        }
+        if (const auto control = entity["UIDropdownComponent"])
+        {
+            auto& component = deserializedEntity.AddComponent<UIDropdownComponent>();
+            component.Interactable = control["Interactable"].as<bool>();
+            component.Options = control["Options"].as<std::string>();
+            component.SelectedIndex = control["SelectedIndex"].as<int>();
+            component.Accent = control["Accent"].as<glm::vec4>();
+        }
+        if (const auto control = entity["UIScrollViewComponent"])
+        {
+            auto& component = deserializedEntity.AddComponent<UIScrollViewComponent>();
+            component.Interactable = control["Interactable"].as<bool>();
+            component.ContentHeight = control["ContentHeight"].as<float>();
+            component.Offset = control["Offset"].as<float>();
+            component.ScrollSpeed = control["ScrollSpeed"].as<float>();
+        }
         auto uiButtonComponent = entity["UIButtonComponent"];
         if (uiButtonComponent)
         {

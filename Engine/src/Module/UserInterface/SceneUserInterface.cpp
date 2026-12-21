@@ -1,5 +1,6 @@
 #include "World/Scene/Scene.h"
 #include "Module/UserInterface/RectangleLayout.h"
+#include "Module/UserInterface/ControlValues.h"
 #include "Module/UserInterface/UserInterfaceAsset.h"
 #include "World/Scene/Entity.h"
 #include "Hepch.h"
@@ -8,6 +9,7 @@
 #include "Module/Render/Renderer/Renderer2D.h"
 #include "Module/Render/RHI/RenderCommand.h"
 #include "Module/Render/Renderer/Font.h"
+#include "Module/UserInterface/ControlTextLayout.h"
 #include "Module/Script/ScriptEngine.h"
 #include "EngineCore/Core/Log.h"
 
@@ -43,6 +45,13 @@ namespace Himii
         if (!resolvedRectTransform.Valid)
             return false;
 
+        if (resolvedRectTransform.Clipped)
+        {
+            const glm::vec2 point(glm::inverse(designToTargetMatrix) * glm::vec4(pointerInTargetPixels, 0, 1));
+            const auto clip = resolvedRectTransform.Clip;
+            if (point.x < clip.x || point.y < clip.y || point.x >= clip.z || point.y >= clip.w)
+                return false;
+        }
         const glm::mat4 drawTransform = designToTargetMatrix
                 * resolvedRectTransform.WorldTransform
                 * glm::scale(glm::mat4(1.0f), glm::vec3(resolvedRectTransform.Size, 1.0f));
@@ -52,7 +61,7 @@ namespace Himii
         return std::abs(localPoint.x) <= 0.5f && std::abs(localPoint.y) <= 0.5f;
     }
 
-    Entity Scene::HitTestUserInterfaceButton(Entity canvasEntity,
+    Entity Scene::HitTestUserInterfaceControl(Entity canvasEntity,
             float targetWidth, float targetHeight, const glm::vec2 &pointerInTargetPixels) const
     {
         if (!canvasEntity)
@@ -65,7 +74,7 @@ namespace Himii
             for (const auto& child : ResolveLayoutChildren(parent, bounds))
             {
                 Entity entity = GetEntityByUUID(child.Identifier);
-                if (entity.HasComponent<UIButtonComponent>() && entity.GetComponent<UIButtonComponent>().Interactable
+                if (ControlValues::IsInteractive(entity)
                     && IsPointInsideResolvedRect(child.Bounds, designToTargetMatrix, pointerInTargetPixels))
                     hit = entity;
                 recurse(recurse, entity, child.Bounds);
@@ -86,6 +95,9 @@ namespace Himii
 
         if (!m_UserInterfacePointerInput.Enabled || targetWidth <= 0.0f || targetHeight <= 0.0f)
         {
+            m_FocusedControl = m_DraggedControl = 0;
+            m_ScrollWheel = 0;
+            m_TextEvents.clear();
             if (m_UserInterfaceHoverEntityIdentifier != 0)
             {
                 Entity previousHover = GetEntityByUUID(m_UserInterfaceHoverEntityIdentifier);
@@ -115,7 +127,7 @@ namespace Himii
             const auto screens = VisibleScreens();
             for (auto iterator = screens.rbegin(); iterator != screens.rend(); ++iterator)
             {
-                hitEntity = HitTestUserInterfaceButton(GetEntityByUUID(iterator->Root), targetWidth, targetHeight, m_UserInterfacePointerInput.PositionInTargetPixels);
+                hitEntity = HitTestUserInterfaceControl(GetEntityByUUID(iterator->Root), targetWidth, targetHeight, m_UserInterfacePointerInput.PositionInTargetPixels);
                 if (hitEntity || iterator->Modal)
                 {
                     m_UserInterfacePointerHandled = true;
@@ -123,9 +135,16 @@ namespace Himii
                 }
             }
             if (!m_UserInterfacePointerHandled)
-                hitEntity = HitTestUserInterfaceButton(FindCanvasEntity(), targetWidth, targetHeight, m_UserInterfacePointerInput.PositionInTargetPixels);
+                hitEntity = HitTestUserInterfaceControl(FindCanvasEntity(), targetWidth, targetHeight, m_UserInterfacePointerInput.PositionInTargetPixels);
         }
 
+        const Entity focus = GetEntityByUUID(m_FocusedControl);
+        const bool popupOpen = focus && focus.HasComponent<UIDropdownComponent>();
+        const UUID target = hitEntity ? hitEntity.GetUUID() : UUID(0);
+        ProcessControlInput(hitEntity, targetWidth, targetHeight);
+        hitEntity = popupOpen ? Entity{} : GetEntityByUUID(target);
+        m_TextEvents.clear();
+        m_ScrollWheel = 0;
         const UUID hitIdentifier = hitEntity ? hitEntity.GetUUID() : UUID(0);
         if (hitEntity)
             m_UserInterfacePointerHandled = true;
@@ -276,6 +295,20 @@ namespace Himii
         m_ScreenPreview->RenderScreens(targetWidth, targetHeight);
     }
 
+    static std::string ControlText(Entity entity)
+    {
+        if (entity.HasComponent<UIToggleComponent>())
+            return entity.GetComponent<UIToggleComponent>().Label;
+        if (entity.HasComponent<UIInputFieldComponent>())
+        {
+            const auto& field = entity.GetComponent<UIInputFieldComponent>();
+            return field.Text.empty() ? field.Placeholder : field.Text;
+        }
+        if (entity.HasComponent<UIDropdownComponent>())
+            return entity.GetComponent<UIDropdownComponent>().Options;
+        return {};
+    }
+
     void Scene::PrepareUserInterfaceFonts()
     {
         struct FontTextCollection
@@ -301,6 +334,16 @@ namespace Himii
             collection.CombinedText += text.TextString;
         }
 
+        std::string controls;
+        for (auto handle : m_Registry.view<RectTransformComponent>())
+            controls += ControlText(Entity(handle, this));
+        if (!controls.empty())
+            if (auto font = Font::GetDefault())
+            {
+                auto& collection = textByFont[font.get()];
+                collection.FontAsset = font;
+                collection.CombinedText += controls;
+            }
         for (auto& [fontPointer, collection] : textByFont)
         {
             (void)fontPointer;
@@ -317,8 +360,165 @@ namespace Himii
             Text
         };
 
+        struct ClipState
+        {
+            bool Enabled = false;
+            glm::ivec4 Pixels{0};
+
+            void Apply(const Scene::ResolvedRectTransform& bounds, const glm::mat4& matrix, glm::vec2 ratio)
+            {
+                if (!bounds.Clipped)
+                {
+                    Clear();
+                    return;
+                }
+                const auto area = bounds.Clip;
+                const glm::vec2 first = glm::vec2(matrix * glm::vec4(area.x, area.y, 0, 1)) * ratio;
+                const glm::vec2 last = glm::vec2(matrix * glm::vec4(area.z, area.w, 0, 1)) * ratio;
+                const glm::ivec4 pixels(glm::round(first), glm::max(glm::round(last) - glm::round(first), glm::vec2(0)));
+                if (Enabled && Pixels == pixels)
+                    return;
+                Renderer2D::FlushCurrentBatch();
+                RenderCommand::SetScissor(true, pixels.x, pixels.y, pixels.z, pixels.w);
+                Pixels = pixels;
+                Enabled = true;
+            }
+
+            void Clear()
+            {
+                if (!Enabled)
+                    return;
+                Renderer2D::FlushCurrentBatch();
+                RenderCommand::SetScissor(false);
+                Enabled = false;
+            }
+        };
+
+        struct ControlPainter
+        {
+            glm::mat4 Matrix;
+            glm::vec2 Size;
+            UserInterfacePrimitiveType& Previous;
+            float Opacity;
+            const glm::vec4 Background{0.105f, 0.125f, 0.16f, 0.96f};
+            const glm::vec4 Foreground{0.94f, 0.96f, 1, 1};
+
+            void Switch(UserInterfacePrimitiveType next)
+            {
+                if (Previous != next && Previous != UserInterfacePrimitiveType::None)
+                    Renderer2D::FlushCurrentBatch();
+                Previous = next;
+            }
+
+            void Box(glm::vec2 center, glm::vec2 size, glm::vec4 color, float angle = 0)
+            {
+                if (size.x <= 0 || size.y <= 0)
+                    return;
+                Switch(UserInterfacePrimitiveType::Image);
+                color.a *= Opacity;
+                auto transform = glm::translate(Matrix, glm::vec3(center, 0));
+                if (angle != 0)
+                    transform = glm::rotate(transform, angle, glm::vec3(0, 0, 1));
+                Renderer2D::DrawQuad(glm::scale(transform, glm::vec3(size, 1)), color);
+            }
+
+            void Label(const std::string& text, float left, float right, glm::vec4 color,
+                       size_t cursor = std::string::npos)
+            {
+                const auto font = Font::GetDefault();
+                const float width = Size.x - left - right;
+                if (!font || width < 2)
+                    return;
+                const ControlTextLayout line(text, font, {width, Size.y}, cursor);
+                const float start = left - Size.x * 0.5f;
+                if (cursor != std::string::npos)
+                    Box({start + line.Positions[line.Caret] - line.Positions[line.First], 0}, {1.5f, line.Height * 1.2f}, Foreground);
+                if (line.First == line.Last)
+                    return;
+                Switch(UserInterfacePrimitiveType::Text);
+                TextLayoutSettings settings;
+                settings.RectangleSize = {width + 0.01f, Size.y};
+                settings.FontSize = line.Height;
+                settings.HorizontalAlignment = TextHorizontalAlignment::Left;
+                settings.VerticalAlignment = TextVerticalAlignment::Middle;
+                color.a *= Opacity;
+                Renderer2D::DrawStringInRectangle(text.substr(line.Boundaries[line.First], line.Boundaries[line.Last] - line.Boundaries[line.First]),
+                    font, glm::translate(Matrix, glm::vec3(start + width * 0.5f, 0, 0)), settings, color, -1);
+            }
+
+            void Draw(Entity entity, bool focused, size_t cursor)
+            {
+                if (entity.HasComponent<UIToggleComponent>())
+                {
+                    const auto& toggle = entity.GetComponent<UIToggleComponent>();
+                    const float side = std::min({Size.x, Size.y, 24.0f});
+                    const glm::vec2 center((side - Size.x) * 0.5f, 0);
+                    Box(center, glm::vec2(side), toggle.IsOn ? toggle.Accent : Background);
+                    if (toggle.IsOn)
+                    {
+                        Box(center + glm::vec2(-0.15f, -0.06f) * side, glm::vec2(0.34f, 0.10f) * side, Foreground, -0.78f);
+                        Box(center + glm::vec2(0.10f, 0.04f) * side, glm::vec2(0.59f, 0.10f) * side, Foreground, 0.84f);
+                    }
+                    Label(toggle.Label, side + 8, 0, Foreground);
+                }
+                else if (entity.HasComponent<UISliderComponent>())
+                {
+                    const auto& slider = entity.GetComponent<UISliderComponent>();
+                    const int axis = slider.Vertical ? 1 : 0;
+                    const float range = slider.Maximum - slider.Minimum;
+                    const float ratio = range == 0 ? 0 : (ControlValues::SliderValue(slider, slider.Value) - slider.Minimum) / range;
+                    const float thumb = std::min({Size.x, Size.y, 16.0f});
+                    auto track = Size;
+                    track[1 - axis] = thumb * 0.35f;
+                    Box({}, track, Background);
+                    glm::vec2 center(0);
+                    center[axis] = (ratio - 0.5f) * (Size[axis] - thumb);
+                    track[axis] = center[axis] + Size[axis] * 0.5f;
+                    glm::vec2 fill(0);
+                    fill[axis] = (track[axis] - Size[axis]) * 0.5f;
+                    Box(fill, track, slider.Accent);
+                    Box(center, glm::vec2(thumb), Foreground);
+                }
+                else if (entity.HasComponent<UIInputFieldComponent>())
+                {
+                    const auto& field = entity.GetComponent<UIInputFieldComponent>();
+                    Box({}, Size, Background);
+                    if (focused)
+                        Box({0, 1 - Size.y * 0.5f}, {Size.x, 2}, field.Accent);
+                    if (field.Text.empty() && !focused)
+                        Label(field.Placeholder, 10, 10, glm::vec4(0.65f, 0.68f, 0.74f, 1));
+                    else
+                        Label(field.Text, 10, 10, Foreground, focused ? cursor : std::string::npos);
+                }
+                else if (entity.HasComponent<UIDropdownComponent>())
+                {
+                    const auto& dropdown = entity.GetComponent<UIDropdownComponent>();
+                    const auto options = ControlValues::Options(dropdown);
+                    Box({}, Size, Background);
+                    const float side = std::min({Size.x, Size.y, 30.0f});
+                    for (float sign : {-1.0f, 1.0f})
+                        Box({Size.x * 0.5f - side * 0.6f + sign * side * 0.1f, 0},
+                            {side * 0.32f, side * 0.08f}, dropdown.Accent, sign * (focused ? -0.78f : 0.78f));
+                    if (!options.empty())
+                        Label(options[ControlValues::Selection(dropdown, dropdown.SelectedIndex)], 10, side, Foreground);
+                }
+                else if (entity.HasComponent<UIScrollViewComponent>())
+                {
+                    const auto& scroll = entity.GetComponent<UIScrollViewComponent>();
+                    Box({}, Size, glm::vec4(0.08f, 0.09f, 0.12f, 0.38f));
+                    if (scroll.ContentHeight > Size.y)
+                    {
+                        const float ratio = Size.y / scroll.ContentHeight;
+                        const float top = Size.y * 0.5f - ratio * ControlValues::ScrollOffset(scroll, Size.y, scroll.Offset);
+                        Box({Size.x * 0.5f - 3, top - Size.y * ratio * 0.5f}, {4, Size.y * ratio}, glm::vec4(0.8f, 0.84f, 0.9f, 0.7f));
+                    }
+                }
+            }
+        };
+
         void DrawUserInterfaceItem(Entity entity, const Scene::ResolvedRectTransform& resolvedRectTransform,
-                                   const glm::mat4& designToTargetMatrix, UserInterfacePrimitiveType& lastPrimitiveType)
+                                   const glm::mat4& designToTargetMatrix, UserInterfacePrimitiveType& lastPrimitiveType,
+                                   bool focused = false, size_t cursor = 0)
         {
             const auto flushIfPrimitiveTypeChanged =
                     [&](UserInterfacePrimitiveType nextPrimitiveType)
@@ -353,6 +553,9 @@ namespace Himii
                     Renderer2D::DrawQuad(drawTransform, drawColor, (int)(entt::entity)entity);
             }
 
+            ControlPainter painter{designToTargetMatrix * resolvedRectTransform.WorldTransform,
+                resolvedRectTransform.Size, lastPrimitiveType, ControlValues::IsInteractive(entity) ? 1.0f : 0.5f};
+            painter.Draw(entity, focused, cursor);
             if (entity.HasComponent<UITextComponent>())
             {
                 flushIfPrimitiveTypeChanged(UserInterfacePrimitiveType::Text);
@@ -380,7 +583,7 @@ namespace Himii
     }
 
     void Scene::RenderUserInterfacePreview(const std::vector<UserInterfacePreviewItem>& items,
-                                            glm::vec2 size, glm::vec2 center, float scale,
+                                            glm::vec2 size, glm::vec2 center, float scale, glm::vec2 pixelRatio,
                                             const glm::vec4& background)
     {
         if (size.x <= 0 || size.y <= 0 || scale <= 0)
@@ -390,6 +593,14 @@ namespace Himii
         for (const auto& item : items)
         {
             Entity entity = item.Target;
+            const auto label = ControlText(entity);
+            if (!label.empty())
+                if (auto font = Font::GetDefault())
+                {
+                    auto& collection = fonts[font.get()];
+                    collection.first = font;
+                    collection.second += label;
+                }
             if (!entity.HasComponent<UITextComponent>())
                 continue;
             const auto& text = entity.GetComponent<UITextComponent>();
@@ -410,8 +621,13 @@ namespace Himii
         Renderer2D::BeginScene(projection, glm::mat4(1));
         Renderer2D::DrawQuad(glm::vec2(size * 0.5f), size, background);
         auto previous = UserInterfacePrimitiveType::Image;
+        ClipState clipping;
         for (const auto& item : items)
+        {
+            clipping.Apply(item.Bounds, matrix, pixelRatio);
             DrawUserInterfaceItem(item.Target, item.Bounds, matrix, previous);
+        }
+        clipping.Clear();
         Renderer2D::EndScene();
         RenderCommand::SetDepthTest(true);
     }
@@ -423,17 +639,45 @@ namespace Himii
             return;
 
         UserInterfacePrimitiveType lastPrimitiveType = UserInterfacePrimitiveType::None;
+        ClipState clipping;
+        Entity dropdown;
+        ResolvedRectTransform popupBounds;
 
         const auto visit = [&](auto&& recurse, Entity parent, const ResolvedRectTransform& bounds) -> void
         {
             for (const auto& child : ResolveLayoutChildren(parent, bounds))
             {
                 Entity entity = GetEntityByUUID(child.Identifier);
-                DrawUserInterfaceItem(entity, child.Bounds, designToTargetMatrix, lastPrimitiveType);
+                clipping.Apply(child.Bounds, designToTargetMatrix, glm::vec2(1));
+                const bool focused = child.Identifier == m_FocusedControl;
+                DrawUserInterfaceItem(entity, child.Bounds, designToTargetMatrix, lastPrimitiveType, focused, m_TextCursor);
+                if (focused && entity.HasComponent<UIDropdownComponent>())
+                {
+                    dropdown = entity;
+                    popupBounds = child.Bounds;
+                }
                 recurse(recurse, entity, child.Bounds);
             }
         };
         visit(visit, canvasEntity, ResolveRectTransform(canvasEntity, targetWidth, targetHeight));
+        clipping.Clear();
+        if (dropdown)
+        {
+            const auto& control = dropdown.GetComponent<UIDropdownComponent>();
+            const auto options = ControlValues::Options(control);
+            const auto matrix = designToTargetMatrix * popupBounds.WorldTransform;
+            const int count = static_cast<int>(options.size());
+            const auto popup = ControlValues::PopupLayout(count, matrix[3].y,
+                glm::length(glm::vec2(matrix[1])) * popupBounds.Size.y, targetHeight);
+            const int start = std::clamp(m_FirstOption, 0, count - popup.Rows);
+            for (int row = 0; row < popup.Rows; ++row)
+            {
+                const auto offset = glm::vec3(0, popup.Direction * (row + 1) * popupBounds.Size.y, 0);
+                ControlPainter painter{glm::translate(matrix, offset), popupBounds.Size, lastPrimitiveType, 1.0f};
+                painter.Box({}, popupBounds.Size, start + row == m_HighlightedOption ? control.Accent : painter.Background);
+                painter.Label(options[start + row], 10, 10, painter.Foreground);
+            }
+        }
     }
 
     Scene::OrthographicViewBounds Scene::GetPrimaryOrthographicViewBounds() const
@@ -639,11 +883,13 @@ namespace Himii
     }
 
     std::vector<Scene::LayoutChild> Scene::ResolveLayoutChildren(
-            Entity parent, const ResolvedRectTransform& bounds) const
+            Entity parent, const ResolvedRectTransform& viewport) const
     {
         std::vector<LayoutChild> children;
-        if (!parent || !bounds.Valid)
+        if (!parent || !viewport.Valid)
             return children;
+        const auto bounds = parent.HasComponent<UIScrollViewComponent>()
+            ? ResolveScrollContent(viewport, parent.GetComponent<UIScrollViewComponent>()) : viewport;
         const auto& identifiers = GetEntityChildren(parent);
         children.reserve(identifiers.size());
         for (UUID identifier : identifiers)
@@ -758,7 +1004,7 @@ namespace Himii
             return result;
 
         auto& rectTransform = entity.GetComponent<RectTransformComponent>();
-        if (DrivesChildren(parentEntity))
+        if (DrivesChildren(parentEntity) || parentEntity.HasComponent<UIScrollViewComponent>())
         {
             for (const auto& child : ResolveLayoutChildren(parentEntity, parentResult))
                 if (child.Identifier == entity.GetUUID())

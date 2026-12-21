@@ -463,6 +463,55 @@ namespace Himii
         }
     };
 
+    /// 可切换的复选框和标签。
+    struct UIToggleComponent
+    {
+        bool Interactable{true};
+        bool IsOn{false};
+        std::string Label{"Toggle"};
+        glm::vec4 Accent{0.18f, 0.55f, 0.88f, 1.0f};
+    };
+
+    /// 在指定范围内拖动的数值控件。
+    struct UISliderComponent
+    {
+        bool Interactable{true};
+        float Minimum{0};
+        float Maximum{1};
+        float Value{0.5f};
+        bool WholeNumbers{false};
+        bool Vertical{false};
+        glm::vec4 Accent{0.18f, 0.55f, 0.88f, 1.0f};
+    };
+
+    /// 单行文本，字符上限为零时不限制长度。
+    struct UIInputFieldComponent
+    {
+        bool Interactable{true};
+        std::string Text{""};
+        std::string Placeholder{"Enter text"};
+        int CharacterLimit{0};
+        glm::vec4 Accent{0.18f, 0.55f, 0.88f, 1.0f};
+    };
+
+    /// 每行一个选项，索引从零开始。
+    struct UIDropdownComponent
+    {
+        bool Interactable{true};
+        std::string Options{"Option 1\nOption 2\nOption 3"};
+        int SelectedIndex{0};
+        glm::vec4 Accent{0.18f, 0.55f, 0.88f, 1.0f};
+    };
+
+    /// 子控件按内容高度布局，偏移量从顶部向下计算。
+    struct UIScrollViewComponent
+    {
+        bool Interactable{true};
+        float ContentHeight{600};
+        float Offset{0};
+        float ScrollSpeed{40};
+    };
+
     struct UIButtonColorBlock
     {
         glm::vec4 NormalColor{1.0f, 1.0f, 1.0f, 1.0f};

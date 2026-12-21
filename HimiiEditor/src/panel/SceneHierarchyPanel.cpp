@@ -617,6 +617,30 @@ namespace Himii
                         },
                         parentEntity);
             }
+            const auto createControl = [&](const char* label, glm::vec2 size, auto component)
+            {
+                if (ImGui::MenuItem(label))
+                    CreateEntityFromMenu(label, [=](const Ref<Scene>& scene, const std::string& name)
+                    {
+                        Entity control = scene->CreateUIEntity(name);
+                        control.GetComponent<RectTransformComponent>().SizeDelta = size;
+                        control.AddComponent<decltype(component)>();
+                        if constexpr (std::is_same_v<decltype(component), UIScrollViewComponent>)
+                        {
+                            auto& layout = control.AddComponent<UserInterfaceLayoutComponent>();
+                            layout.Direction = UserInterfaceLayoutComponent::Vertical;
+                            layout.FillWidth = true;
+                            layout.PaddingLeft = layout.PaddingRight = 10;
+                            layout.PaddingTop = layout.PaddingBottom = 8;
+                        }
+                        return control;
+                    }, parentEntity);
+            };
+            createControl("Toggle", {180, 36}, UIToggleComponent{});
+            createControl("Slider", {240, 32}, UISliderComponent{});
+            createControl("Input Field", {260, 40}, UIInputFieldComponent{});
+            createControl("Dropdown", {220, 40}, UIDropdownComponent{});
+            createControl("Scroll View", {320, 240}, UIScrollViewComponent{});
             if (ImGui::MenuItem("Button"))
             {
                 CreateEntityFromMenu(
@@ -1307,7 +1331,24 @@ namespace Himii
                 DisplayAddComponentEntry<UserInterfaceWidgetComponent>(entity, "UI Widget", searchFilter);
             DisplayAddComponentEntry<UIImageComponent>(entity, "Image", searchFilter);
             DisplayAddComponentEntry<UITextComponent>(entity, "Text", searchFilter);
-            DisplayAddComponentEntry<UIButtonComponent>(entity, "Button", searchFilter);
+            const bool interactive = std::any_of(m_InspectorTargets.begin(), m_InspectorTargets.end(), [](Entity target)
+            {
+                return target.HasComponent<UIButtonComponent>()
+                    || target.HasComponent<UIToggleComponent>()
+                    || target.HasComponent<UISliderComponent>()
+                    || target.HasComponent<UIInputFieldComponent>()
+                    || target.HasComponent<UIDropdownComponent>()
+                    || target.HasComponent<UIScrollViewComponent>();
+            });
+            if (!interactive)
+            {
+                DisplayAddComponentEntry<UIButtonComponent>(entity, "Button", searchFilter);
+                DisplayAddComponentEntry<UIToggleComponent>(entity, "Toggle", searchFilter);
+                DisplayAddComponentEntry<UISliderComponent>(entity, "Slider", searchFilter);
+                DisplayAddComponentEntry<UIInputFieldComponent>(entity, "Input Field", searchFilter);
+                DisplayAddComponentEntry<UIDropdownComponent>(entity, "Dropdown", searchFilter);
+                DisplayAddComponentEntry<UIScrollViewComponent>(entity, "Scroll View", searchFilter);
+            }
         };
 
         if (!searchFilter.empty())

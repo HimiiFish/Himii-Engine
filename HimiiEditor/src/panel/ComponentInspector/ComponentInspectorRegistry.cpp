@@ -1,3 +1,4 @@
+#include "Module/UserInterface/ControlValues.h"
 #include "ComponentInspectorRegistry.h"
 
 #include "InspectorControls.h"
@@ -240,6 +241,45 @@ namespace Himii
             {
                 field("Enabled", target.Enabled, before.Enabled, after.Enabled);
                 field("Merge Adjacent Cells", target.MergeAdjacentCells, before.MergeAdjacentCells, after.MergeAdjacentCells);
+            }
+            else if constexpr (std::is_same_v<Component, UIToggleComponent>)
+            {
+                field("Interactable", target.Interactable, before.Interactable, after.Interactable);
+                field("Is On", target.IsOn, before.IsOn, after.IsOn);
+                field("Label", target.Label, before.Label, after.Label);
+                field("Accent", target.Accent, before.Accent, after.Accent);
+            }
+            else if constexpr (std::is_same_v<Component, UISliderComponent>)
+            {
+                field("Interactable", target.Interactable, before.Interactable, after.Interactable);
+                field("Minimum", target.Minimum, before.Minimum, after.Minimum);
+                field("Maximum", target.Maximum, before.Maximum, after.Maximum);
+                field("Value", target.Value, before.Value, after.Value);
+                field("Whole Numbers", target.WholeNumbers, before.WholeNumbers, after.WholeNumbers);
+                field("Vertical", target.Vertical, before.Vertical, after.Vertical);
+                field("Accent", target.Accent, before.Accent, after.Accent);
+            }
+            else if constexpr (std::is_same_v<Component, UIInputFieldComponent>)
+            {
+                field("Interactable", target.Interactable, before.Interactable, after.Interactable);
+                field("Text", target.Text, before.Text, after.Text);
+                field("Placeholder", target.Placeholder, before.Placeholder, after.Placeholder);
+                field("Character Limit", target.CharacterLimit, before.CharacterLimit, after.CharacterLimit);
+                field("Accent", target.Accent, before.Accent, after.Accent);
+            }
+            else if constexpr (std::is_same_v<Component, UIDropdownComponent>)
+            {
+                field("Interactable", target.Interactable, before.Interactable, after.Interactable);
+                field("Options", target.Options, before.Options, after.Options);
+                field("Selected Index", target.SelectedIndex, before.SelectedIndex, after.SelectedIndex);
+                field("Accent", target.Accent, before.Accent, after.Accent);
+            }
+            else if constexpr (std::is_same_v<Component, UIScrollViewComponent>)
+            {
+                field("Interactable", target.Interactable, before.Interactable, after.Interactable);
+                field("Content Height", target.ContentHeight, before.ContentHeight, after.ContentHeight);
+                field("Offset", target.Offset, before.Offset, after.Offset);
+                field("Scroll Speed", target.ScrollSpeed, before.ScrollSpeed, after.ScrollSpeed);
             }
             else if constexpr (std::is_same_v<Component, UIButtonComponent>)
             {
@@ -492,6 +532,11 @@ namespace Himii
                                         || std::is_same_v<Component, CanvasComponent>
                                         || std::is_same_v<Component, UIImageComponent>
                                         || std::is_same_v<Component, UITextComponent>
+                                        || std::is_same_v<Component, UIToggleComponent>
+                                        || std::is_same_v<Component, UISliderComponent>
+                                        || std::is_same_v<Component, UIInputFieldComponent>
+                                        || std::is_same_v<Component, UIDropdownComponent>
+                                        || std::is_same_v<Component, UIScrollViewComponent>
                                         || std::is_same_v<Component, UIButtonComponent>;
             bool missing = false;
             for (Entity entity : context.targets)
@@ -501,6 +546,21 @@ namespace Himii
                 if constexpr (std::is_same_v<Component, UserInterfaceLayoutComponent>)
                     if (entity.HasComponent<UserInterfaceWidgetComponent>())
                         return false;
+                if constexpr (std::is_same_v<Component, UIButtonComponent>
+                              || std::is_same_v<Component, UIToggleComponent>
+                              || std::is_same_v<Component, UISliderComponent>
+                              || std::is_same_v<Component, UIInputFieldComponent>
+                              || std::is_same_v<Component, UIDropdownComponent>
+                              || std::is_same_v<Component, UIScrollViewComponent>)
+                {
+                    if (!entity.HasComponent<Component>() && (entity.HasComponent<UIButtonComponent>()
+                        || entity.HasComponent<UIToggleComponent>()
+                        || entity.HasComponent<UISliderComponent>()
+                        || entity.HasComponent<UIInputFieldComponent>()
+                        || entity.HasComponent<UIDropdownComponent>()
+                        || entity.HasComponent<UIScrollViewComponent>()))
+                        return false;
+                }
                 missing |= !entity.HasComponent<Component>();
             }
             if (!apply || !missing)
@@ -655,6 +715,14 @@ namespace Himii
                 else
                     TransferProperties(transfer, value, before, after);
 
+                if constexpr (std::is_same_v<Component, UISliderComponent>)
+                    value.Value = ControlValues::SliderValue(value, value.Value);
+                if constexpr (std::is_same_v<Component, UIDropdownComponent>)
+                    value.SelectedIndex = ControlValues::Selection(value, value.SelectedIndex);
+                if constexpr (std::is_same_v<Component, UIInputFieldComponent>)
+                    ControlValues::Limit(value);
+                if constexpr (std::is_same_v<Component, UIScrollViewComponent>)
+                    value.Offset = ControlValues::ScrollOffset(value, entity.GetComponent<RectTransformComponent>().ResolvedSize.y, value.Offset);
                 if constexpr (std::is_same_v<Component, RectTransformComponent>)
                     value.AnchorMaximum = glm::max(value.AnchorMaximum, value.AnchorMinimum);
                 if constexpr (std::is_same_v<Component, SpriteAnimationComponent>)
@@ -667,7 +735,9 @@ namespace Himii
             for (auto& change : command->changes)
             {
                 Entity entity = context.scene->GetEntityByUUID(change.identifier);
-                if (replace || entity != context.entity)
+                if (replace || entity != context.entity || std::is_same_v<Component, UISliderComponent>
+                    || std::is_same_v<Component, UIDropdownComponent> || std::is_same_v<Component, UIInputFieldComponent>
+                    || std::is_same_v<Component, UIScrollViewComponent>)
                     ApplyValue(context.scene, entity, change.after);
                 else if constexpr (structural<Component>)
                     context.scene->NotifyEntityLocalTransformChanged(entity);

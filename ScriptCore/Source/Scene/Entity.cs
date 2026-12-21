@@ -125,6 +125,11 @@ namespace HimiiEngine
 
         public bool HasComponent<T>() where T : Component, new()
         {
+            if (typeof(T) == typeof(Toggle)) return InternalCalls.Control_Has(ID, 0) != 0;
+            if (typeof(T) == typeof(Slider)) return InternalCalls.Control_Has(ID, 1) != 0;
+            if (typeof(T) == typeof(InputField)) return InternalCalls.Control_Has(ID, 2) != 0;
+            if (typeof(T) == typeof(Dropdown)) return InternalCalls.Control_Has(ID, 3) != 0;
+            if (typeof(T) == typeof(ScrollView)) return InternalCalls.Control_Has(ID, 4) != 0;
             // 不要用 string.GetHashCode：.NET 的字符串哈希在不同进程/不同运行中可能不同（安全随机化）
             // 我们用稳定的 FNV-1a 32-bit，把类型全名映射成跨语言一致的 ID
             int typeId = HashUtils.Fnv1A32(typeof(T).FullName);

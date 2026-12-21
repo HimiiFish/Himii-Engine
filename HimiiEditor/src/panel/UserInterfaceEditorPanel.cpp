@@ -645,6 +645,8 @@ namespace Himii
                 if (Items.size() >= 65536)
                     return;
                 Items.push_back({entity, bounds, parent, reference});
+                const auto content = entity.HasComponent<UIScrollViewComponent>()
+                    ? ResolveScrollContent(bounds, entity.GetComponent<UIScrollViewComponent>()) : bounds;
                 if (entity.HasComponent<UserInterfaceWidgetComponent>())
                 {
                     const auto handle = entity.GetComponent<UserInterfaceWidgetComponent>().Widget;
@@ -658,14 +660,14 @@ namespace Himii
                             transform.AnchorMinimum = glm::vec2(0);
                             transform.AnchorMaximum = glm::vec2(1);
                             transform.SizeDelta = transform.AnchoredPosition = glm::vec2(0);
-                            recurse(recurse, asset->GetScene(), nested, ResolveChildRectangle(transform, bounds),
-                                    bounds, reference ? reference : entity);
+                            recurse(recurse, asset->GetScene(), nested, ResolveChildRectangle(transform, content),
+                                    content, reference ? reference : entity);
                         }
                         expanding.erase(handle);
                     }
                 }
                 for (const auto& child : source->ResolveLayoutChildren(entity, bounds))
-                    recurse(recurse, source, source->GetEntityByUUID(child.Identifier), child.Bounds, bounds, reference);
+                    recurse(recurse, source, source->GetEntityByUUID(child.Identifier), child.Bounds, content, reference);
             };
             visit(visit, Asset->GetScene(), root, frame, {}, {});
         }
@@ -807,7 +809,7 @@ namespace Himii
             const auto background = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
             const auto offset = Center - origin;
             Preview->BindCapturingPrevious();
-            Scene::RenderUserInterfacePreview(content, available, {offset.x, available.y - offset.y}, DisplayScale,
+            Scene::RenderUserInterfacePreview(content, available, {offset.x, available.y - offset.y}, DisplayScale, glm::vec2(pixels) / available,
                                               {background.x, background.y, background.z, 1.0f});
             Preview->UnbindRestoringPrevious();
             auto* drawing = ImGui::GetWindowDrawList();
@@ -824,9 +826,18 @@ namespace Himii
         {
             auto* drawing = ImGui::GetWindowDrawList();
             const auto& bounds = item.Bounds;
+            if (bounds.Clipped)
+            {
+                const auto clip = bounds.Clip;
+                const auto minimum = Center + glm::vec2(clip.x, -clip.w) * DisplayScale;
+                const auto maximum = Center + glm::vec2(clip.z, -clip.y) * DisplayScale;
+                drawing->PushClipRect(ScreenPoint(minimum), ScreenPoint(maximum), true);
+            }
             drawing->AddQuad(ScreenPoint(ToScreen(bounds, {-0.5f, 0.5f})), ScreenPoint(ToScreen(bounds, {0.5f, 0.5f})),
                              ScreenPoint(ToScreen(bounds, {0.5f, -0.5f})), ScreenPoint(ToScreen(bounds, {-0.5f, -0.5f})),
                              color, thickness);
+            if (bounds.Clipped)
+                drawing->PopClipRect();
         }
 
         void DrawHandles(const Item& item, glm::vec2 mouse, bool hovered, bool pressed)
@@ -923,7 +934,11 @@ namespace Himii
             Entity hit;
             for (auto iterator = Items.rbegin(); iterator != Items.rend(); ++iterator)
             {
-                const auto local = LocalPoint(iterator->Bounds, ToWorld(mouse));
+                const auto world = ToWorld(mouse);
+                const auto clip = iterator->Bounds.Clip;
+                if (iterator->Bounds.Clipped && (world.x < clip.x || world.y < clip.y || world.x > clip.z || world.y > clip.w))
+                    continue;
+                const auto local = LocalPoint(iterator->Bounds, world);
                 if (glm::all(glm::lessThanEqual(glm::abs(local), iterator->Bounds.Size * 0.5f)))
                 {
                     hit = iterator->Reference ? iterator->Reference : iterator->Target;
@@ -1080,7 +1095,20 @@ namespace Himii
                     DrawRectangle(*item, ImGui::GetColorU32(ImGuiCol_CheckMark, 0.7f), 1.5f);
             if (current)
             {
-                DrawHandles(*current, mouse, hovered, pressed);
+                const auto& bounds = current->Bounds;
+                if (bounds.Clipped)
+                {
+                    const auto clip = bounds.Clip;
+                    const auto minimum = Center + glm::vec2(clip.x, -clip.w) * DisplayScale;
+                    const auto maximum = Center + glm::vec2(clip.z, -clip.y) * DisplayScale;
+                    drawing->PushClipRect(ScreenPoint(minimum), ScreenPoint(maximum), true);
+                    const bool inside = mouse.x >= minimum.x && mouse.x < maximum.x
+                                     && mouse.y >= minimum.y && mouse.y < maximum.y;
+                    DrawHandles(*current, mouse, hovered && inside, pressed && inside);
+                    drawing->PopClipRect();
+                }
+                else
+                    DrawHandles(*current, mouse, hovered, pressed);
                 if (Drag.Mode == Operation::Resize)
                     ImGui::SetTooltip("%.1f x %.1f", current->Bounds.Size.x, current->Bounds.Size.y);
                 else if (Drag.Mode == Operation::Rotate)
@@ -1183,8 +1211,6 @@ namespace Himii
                 ImGui::EndDisabled();
                 ImGui::SameLine();
                 ResetLayout = ImGui::Button("Reset Layout");
-                ImGui::SameLine();
-                ImGui::TextDisabled("%s", Asset->GetKind() == UserInterfaceKind::Screen ? "UI Screen" : "UI Widget");
                 if (!Status.empty())
                 {
                     ImGui::SameLine();

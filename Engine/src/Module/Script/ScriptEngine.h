@@ -187,6 +187,9 @@ namespace Himii {
         static void ReleaseEntityInstance(UUID identifier);
         static void ClearButtonOnClick(UUID entityIdentifier);
 
+        /// 通知脚本用户交互更改了控件值。
+        static void InvokeControlChanged(UUID entityIdentifier);
+
         static void* GetEntityScriptInstance(UUID entityID);
 
         static std::string Serialize(void* instanceHandle);

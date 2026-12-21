@@ -76,12 +76,77 @@ namespace Himii
                 }
                 DrawCheckboxControl("Fill Width", layout.FillWidth);
                 DrawCheckboxControl("Fill Height", layout.FillHeight);
-                DrawInspectorSectionHeader("Padding");
                 DrawFloatControl("Padding Left", layout.PaddingLeft, 1, 0, 100000);
                 DrawFloatControl("Padding Right", layout.PaddingRight, 1, 0, 100000);
                 DrawFloatControl("Padding Top", layout.PaddingTop, 1, 0, 100000);
                 DrawFloatControl("Padding Bottom", layout.PaddingBottom, 1, 0, 100000);
             }, [&]() { context.entity.RemoveComponent<UserInterfaceLayoutComponent>(); });
+        }
+
+        void DrawToggle(ComponentInspectorDrawContext& context)
+        {
+            auto& control = context.entity.GetComponent<UIToggleComponent>();
+            DrawComponentInspectorHeaderUI(context, "UIToggleComponent", "Toggle", {}, [&]()
+            {
+                DrawCheckboxControl("Interactable", control.Interactable, true);
+                DrawCheckboxControl("Is On", control.IsOn, false);
+                DrawStdStringControl("Label", control.Label, nullptr, true, "Toggle");
+                DrawColorControl("Accent", control.Accent, UIToggleComponent{}.Accent);
+            }, [&]() { context.entity.RemoveComponent<UIToggleComponent>(); });
+        }
+
+        void DrawSlider(ComponentInspectorDrawContext& context)
+        {
+            auto& control = context.entity.GetComponent<UISliderComponent>();
+            DrawComponentInspectorHeaderUI(context, "UISliderComponent", "Slider", {}, [&]()
+            {
+                DrawCheckboxControl("Interactable", control.Interactable, true);
+                DrawFloatControl("Minimum", control.Minimum, 0.01f, 0, 0, nullptr, nullptr, true, 0);
+                DrawFloatControl("Maximum", control.Maximum, 0.01f, 0, 0, nullptr, nullptr, true, 1);
+                DrawFloatControl("Value", control.Value, 0.01f, 0, 0, nullptr, nullptr, true, 0.5f);
+                DrawCheckboxControl("Whole Numbers", control.WholeNumbers, false);
+                DrawCheckboxControl("Vertical", control.Vertical, false);
+                DrawColorControl("Accent", control.Accent, UISliderComponent{}.Accent);
+            }, [&]() { context.entity.RemoveComponent<UISliderComponent>(); });
+        }
+
+        void DrawInputField(ComponentInspectorDrawContext& context)
+        {
+            auto& control = context.entity.GetComponent<UIInputFieldComponent>();
+            DrawComponentInspectorHeaderUI(context, "UIInputFieldComponent", "Input Field", {}, [&]()
+            {
+                DrawCheckboxControl("Interactable", control.Interactable, true);
+                DrawStdStringControl("Text", control.Text, nullptr, true, "");
+                DrawStdStringControl("Placeholder", control.Placeholder, nullptr, true, "Enter text");
+                DrawIntControl("Character Limit", control.CharacterLimit, 1, 0, 1000000);
+                DrawColorControl("Accent", control.Accent, UIInputFieldComponent{}.Accent);
+            }, [&]() { context.entity.RemoveComponent<UIInputFieldComponent>(); });
+        }
+
+        void DrawDropdown(ComponentInspectorDrawContext& context)
+        {
+            auto& control = context.entity.GetComponent<UIDropdownComponent>();
+            DrawComponentInspectorHeaderUI(context, "UIDropdownComponent", "Dropdown", {}, [&]()
+            {
+                DrawCheckboxControl("Interactable", control.Interactable, true);
+                DrawMultilineTextControl("Options", control.Options, 5);
+                DrawInspectorTooltipIfHovered("One option per line. The first option has index 0.");
+                DrawIntControl("Selected Index", control.SelectedIndex, 1, 0, 1000000);
+                DrawColorControl("Accent", control.Accent, UIDropdownComponent{}.Accent);
+            }, [&]() { context.entity.RemoveComponent<UIDropdownComponent>(); });
+        }
+
+        void DrawScrollView(ComponentInspectorDrawContext& context)
+        {
+            auto& control = context.entity.GetComponent<UIScrollViewComponent>();
+            DrawComponentInspectorHeaderUI(context, "UIScrollViewComponent", "Scroll View", {}, [&]()
+            {
+                DrawCheckboxControl("Interactable", control.Interactable, true);
+                DrawFloatControl("Content Height", control.ContentHeight, 1, 0, 1000000, nullptr, nullptr, true, 600);
+                DrawInspectorTooltipIfHovered("Add child controls and use UI Layout to arrange them.");
+                DrawFloatControl("Offset", control.Offset, 1, 0, 1000000, nullptr, nullptr, true, 0);
+                DrawFloatControl("Scroll Speed", control.ScrollSpeed, 1, 0, 1000000, nullptr, nullptr, true, 40);
+            }, [&]() { context.entity.RemoveComponent<UIScrollViewComponent>(); });
         }
 
         void DrawWidget(ComponentInspectorDrawContext& context)
@@ -98,12 +163,22 @@ namespace Himii
             UserInterfaceAssetInspectorRegistration()
             {
                 auto& registry = ComponentInspectorRegistry::Get();
+                registry.RegisterComponentInspector<UIToggleComponent>(
+                    "UIToggleComponent", "Toggle", "Button", 7, &DrawToggle);
+                registry.RegisterComponentInspector<UISliderComponent>(
+                    "UISliderComponent", "Slider", "Button", 8, &DrawSlider);
+                registry.RegisterComponentInspector<UIInputFieldComponent>(
+                    "UIInputFieldComponent", "Input Field", "Button", 9, &DrawInputField);
+                registry.RegisterComponentInspector<UIDropdownComponent>(
+                    "UIDropdownComponent", "Dropdown", "Button", 10, &DrawDropdown);
+                registry.RegisterComponentInspector<UIScrollViewComponent>(
+                    "UIScrollViewComponent", "Scroll View", "Button", 11, &DrawScrollView);
                 registry.RegisterComponentInspector<UserInterfaceLayoutComponent>(
-                    "UserInterfaceLayoutComponent", "UI Layout", "Rect Transform", 201, &DrawLayout);
+                    "UserInterfaceLayoutComponent", "UI Layout", "Rect Transform", 3, &DrawLayout);
                 registry.RegisterComponentInspector<UserInterfaceScreenComponent>(
                     "UserInterfaceScreenComponent", "UI Screen", "Canvas", 191, &DrawScreen);
                 registry.RegisterComponentInspector<UserInterfaceWidgetComponent>(
-                    "UserInterfaceWidgetComponent", "UI Widget", "Image", 192, &DrawWidget);
+                    "UserInterfaceWidgetComponent", "UI Widget", "Image", 2, &DrawWidget);
             }
         };
         UserInterfaceAssetInspectorRegistration registration;

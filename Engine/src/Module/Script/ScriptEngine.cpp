@@ -134,6 +134,7 @@ namespace Himii
     static OnTriggerEnter2DInstanceFn s_OnTriggerEnter2D = nullptr;
     static OnTriggerExit2DInstanceFn s_OnTriggerExit2D = nullptr;
     static OnPointerEventInstanceFn s_OnPointerEvent = nullptr;
+    static InvokeButtonOnClickFn s_InvokeControlChanged = nullptr;
     static InvokeButtonOnClickFn s_InvokeButtonOnClick = nullptr;
     static ClearButtonOnClickFn s_ClearButtonOnClick = nullptr;
     static ClearAllButtonOnClickFn s_ClearAllButtonOnClick = nullptr;
@@ -355,6 +356,9 @@ namespace Himii
         load_assembly_and_get_function_pointer(filepath.c_str(), STR("HimiiEngine.ScriptManager, ScriptCore"),
                                                STR("InvokeButtonOnClick"), UNMANAGEDCALLERSONLY_METHOD, nullptr,
                                                (void **)&s_InvokeButtonOnClick);
+        load_assembly_and_get_function_pointer(filepath.c_str(), STR("HimiiEngine.ScriptManager, ScriptCore"),
+                                               STR("InvokeControlChanged"), UNMANAGEDCALLERSONLY_METHOD, nullptr,
+                                               (void **)&s_InvokeControlChanged);
 
         load_assembly_and_get_function_pointer(filepath.c_str(), STR("HimiiEngine.ScriptManager, ScriptCore"),
                                                STR("ClearButtonOnClick"), UNMANAGEDCALLERSONLY_METHOD, nullptr,
@@ -934,6 +938,12 @@ namespace Himii
         void *handle = GetEntityScriptInstance(entity.GetUUID());
         if (handle && s_OnPointerEvent)
             s_OnPointerEvent(handle, static_cast<int>(eventType));
+    }
+
+    void ScriptEngine::InvokeControlChanged(UUID entityIdentifier)
+    {
+        if (s_InvokeControlChanged)
+            s_InvokeControlChanged(entityIdentifier);
     }
 
     void ScriptEngine::InvokeButtonOnClick(UUID entityIdentifier)

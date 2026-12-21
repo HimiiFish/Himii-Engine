@@ -1,3 +1,4 @@
+#include "Module/UserInterface/ControlValues.h"
 #include "Hepch.h"
 #include "ScriptGlue.h"
 #include "ScriptEngine.h"
@@ -439,6 +440,149 @@ namespace Himii {
             return;
 
         entity.GetComponent<UITextComponent>().FontSize = fontSize > 0.0f ? fontSize : 1.0f;
+    }
+
+    static Entity ControlEntity(uint64_t identifier)
+    {
+        Scene* scene = ScriptEngine::GetSceneContext();
+        return scene ? scene->GetEntityByUUID(identifier) : Entity{};
+    }
+
+    static uint8_t Control_Has(uint64_t identifier, int kind)
+    {
+        Entity entity = ControlEntity(identifier);
+        if (!entity)
+            return 0;
+        switch (kind)
+        {
+            case 0: return entity.HasComponent<UIToggleComponent>();
+            case 1: return entity.HasComponent<UISliderComponent>();
+            case 2: return entity.HasComponent<UIInputFieldComponent>();
+            case 3: return entity.HasComponent<UIDropdownComponent>();
+            case 4: return entity.HasComponent<UIScrollViewComponent>();
+            default: return 0;
+        }
+    }
+
+    static bool* ControlInteractable(Entity entity)
+    {
+        if (!entity)
+            return nullptr;
+        if (entity.HasComponent<UIToggleComponent>())
+            return &entity.GetComponent<UIToggleComponent>().Interactable;
+        if (entity.HasComponent<UISliderComponent>())
+            return &entity.GetComponent<UISliderComponent>().Interactable;
+        if (entity.HasComponent<UIInputFieldComponent>())
+            return &entity.GetComponent<UIInputFieldComponent>().Interactable;
+        if (entity.HasComponent<UIDropdownComponent>())
+            return &entity.GetComponent<UIDropdownComponent>().Interactable;
+        if (entity.HasComponent<UIScrollViewComponent>())
+            return &entity.GetComponent<UIScrollViewComponent>().Interactable;
+        return nullptr;
+    }
+
+    static uint8_t Control_GetInteractable(uint64_t identifier)
+    {
+        const auto* value = ControlInteractable(ControlEntity(identifier));
+        return value && *value;
+    }
+
+    static void Control_SetInteractable(uint64_t identifier, uint8_t enabled)
+    {
+        if (auto* value = ControlInteractable(ControlEntity(identifier)))
+            *value = enabled != 0;
+    }
+
+    static uint8_t Toggle_Get(uint64_t identifier)
+    {
+        Entity entity = ControlEntity(identifier);
+        if (!entity || !entity.HasComponent<UIToggleComponent>())
+            return 0;
+        const auto& control = entity.GetComponent<UIToggleComponent>();
+        return control.IsOn;
+    }
+
+    static void Toggle_Set(uint64_t identifier, uint8_t value)
+    {
+        Entity entity = ControlEntity(identifier);
+        if (!entity || !entity.HasComponent<UIToggleComponent>())
+            return;
+        auto& control = entity.GetComponent<UIToggleComponent>();
+        control.IsOn = value != 0;
+    }
+
+    static float Slider_Get(uint64_t identifier)
+    {
+        Entity entity = ControlEntity(identifier);
+        if (!entity || !entity.HasComponent<UISliderComponent>())
+            return 0;
+        const auto& control = entity.GetComponent<UISliderComponent>();
+        return ControlValues::SliderValue(control, control.Value);
+    }
+
+    static void Slider_Set(uint64_t identifier, float value)
+    {
+        Entity entity = ControlEntity(identifier);
+        if (!entity || !entity.HasComponent<UISliderComponent>())
+            return;
+        auto& control = entity.GetComponent<UISliderComponent>();
+        if (std::isfinite(value)) control.Value = ControlValues::SliderValue(control, value);
+    }
+
+    static const char* InputField_Get(uint64_t identifier)
+    {
+        Entity entity = ControlEntity(identifier);
+        if (!entity || !entity.HasComponent<UIInputFieldComponent>())
+            return "";
+        const auto& control = entity.GetComponent<UIInputFieldComponent>();
+        return control.Text.c_str();
+    }
+
+    static void InputField_Set(uint64_t identifier, const char* value)
+    {
+        Entity entity = ControlEntity(identifier);
+        if (!entity || !entity.HasComponent<UIInputFieldComponent>())
+            return;
+        auto& control = entity.GetComponent<UIInputFieldComponent>();
+        control.Text = value ? value : "";
+        ControlValues::Limit(control);
+    }
+
+    static int Dropdown_Get(uint64_t identifier)
+    {
+        Entity entity = ControlEntity(identifier);
+        if (!entity || !entity.HasComponent<UIDropdownComponent>())
+            return 0;
+        const auto& control = entity.GetComponent<UIDropdownComponent>();
+        return ControlValues::Selection(control, control.SelectedIndex);
+    }
+
+    static void Dropdown_Set(uint64_t identifier, int value)
+    {
+        Entity entity = ControlEntity(identifier);
+        if (!entity || !entity.HasComponent<UIDropdownComponent>())
+            return;
+        auto& control = entity.GetComponent<UIDropdownComponent>();
+        control.SelectedIndex = ControlValues::Selection(control, value);
+    }
+
+    static float ScrollView_Get(uint64_t identifier)
+    {
+        Entity entity = ControlEntity(identifier);
+        if (!entity || !entity.HasComponent<UIScrollViewComponent>())
+            return 0;
+        const auto& control = entity.GetComponent<UIScrollViewComponent>();
+        return control.Offset;
+    }
+
+    static void ScrollView_Set(uint64_t identifier, float value)
+    {
+        Entity entity = ControlEntity(identifier);
+        if (!entity || !entity.HasComponent<UIScrollViewComponent>())
+            return;
+        auto& control = entity.GetComponent<UIScrollViewComponent>();
+        if (std::isfinite(value) && entity.HasComponent<RectTransformComponent>())
+            control.Offset = ControlValues::ScrollOffset(control, entity.GetComponent<RectTransformComponent>().ResolvedSize.y, value);
     }
 
     static uint8_t UIButton_GetInteractable(uint64_t entityID)
@@ -2102,6 +2246,19 @@ namespace Himii {
         data.UIText_GetFontSize = (void *)&UIText_GetFontSize;
         data.UIText_SetFontSize = (void *)&UIText_SetFontSize;
 
+        data.Control_Has = (void *)&Control_Has;
+        data.Control_GetInteractable = (void *)&Control_GetInteractable;
+        data.Control_SetInteractable = (void *)&Control_SetInteractable;
+        data.Toggle_Get = (void *)&Toggle_Get;
+        data.Toggle_Set = (void *)&Toggle_Set;
+        data.Slider_Get = (void *)&Slider_Get;
+        data.Slider_Set = (void *)&Slider_Set;
+        data.InputField_Get = (void *)&InputField_Get;
+        data.InputField_Set = (void *)&InputField_Set;
+        data.Dropdown_Get = (void *)&Dropdown_Get;
+        data.Dropdown_Set = (void *)&Dropdown_Set;
+        data.ScrollView_Get = (void *)&ScrollView_Get;
+        data.ScrollView_Set = (void *)&ScrollView_Set;
         data.UIButton_GetInteractable = (void *)&UIButton_GetInteractable;
         data.UIButton_SetInteractable = (void *)&UIButton_SetInteractable;
         data.UIButton_GetIsPointerInside = (void *)&UIButton_GetIsPointerInside;
