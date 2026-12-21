@@ -6,6 +6,58 @@
 
 namespace Himii
 {
+    static void DrawComponentSymbol(ImDrawList& drawing, ImVec2 origin, float size,
+                                    const std::string& component, ImU32 color)
+    {
+        const float unit = size / 16.0f;
+        const auto point = [&](float x, float y) { return ImVec2(origin.x + x * unit, origin.y + y * unit); };
+        const auto line = [&](float x, float y, float endX, float endY)
+        {
+            drawing.AddLine(point(x, y), point(endX, endY), color, 1.35f * unit);
+        };
+        if (component == "UITextComponent")
+        {
+            line(2, 2, 14, 2);
+            line(8, 2, 8, 14);
+            line(5, 14, 11, 14);
+            return;
+        }
+        if (component == "UISliderComponent")
+        {
+            line(1, 8, 15, 8);
+            drawing.AddRectFilled(point(9, 4), point(12, 12), color, unit);
+            return;
+        }
+        drawing.AddRect(point(1, 2), point(15, 14), color, 2 * unit, 0, 1.25f * unit);
+        if (component == "UIToggleComponent")
+        {
+            line(4, 8, 7, 11);
+            line(7, 11, 12, 5);
+        }
+        else if (component == "UIDropdownComponent")
+        {
+            line(5, 7, 8, 10);
+            line(8, 10, 11, 7);
+        }
+        else if (component == "UIImageComponent")
+        {
+            line(2, 12, 7, 7);
+            line(7, 7, 13, 13);
+            drawing.AddCircleFilled(point(11, 6), 1.4f * unit, color);
+        }
+        else if (component == "UIInputFieldComponent")
+            line(5, 5, 5, 11);
+        else if (component == "UIScrollViewComponent")
+            line(12, 5, 12, 10);
+        else if (component == "UIButtonComponent")
+            line(5, 8, 11, 8);
+        else
+        {
+            line(1, 6, 15, 6);
+            line(6, 6, 6, 14);
+        }
+    }
+
     void DrawComponentInspectorHeaderUI(
         ComponentInspectorDrawContext& drawContext,
         const std::string& componentTypeKey,
@@ -54,8 +106,11 @@ namespace Himii
             drawing->AddImage((ImTextureID)icon->GetRendererID(),
                               ImVec2(labelLeft, top), ImVec2(labelLeft + fontSize, top + fontSize),
                               ImVec2(0, 1), ImVec2(1, 0));
-            labelLeft += fontSize * 1.32f;
         }
+        else
+            DrawComponentSymbol(*drawing, ImVec2(labelLeft, top), fontSize, componentTypeKey,
+                                ImGui::GetColorU32(ImGuiCol_Text, 0.78f));
+        labelLeft += fontSize * 1.32f;
         drawing->AddText(ImVec2(labelLeft, top), textColor, displayName.c_str());
         drawing->PopClipRect();
         if (labelLeft + ImGui::CalcTextSize(displayName.c_str()).x > origin.x + titleWidth

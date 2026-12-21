@@ -3,6 +3,8 @@
 #include "EngineCore/Core/Application.h"
 #include "imgui_internal.h"
 
+#include <algorithm>
+#include <cfloat>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -11,6 +13,42 @@ namespace Himii
 {
     namespace EditorLayoutDefaults
     {
+        static float SplitContentWidth()
+        {
+            return MinimumInspectorWidth + MinimumPreviewWidth + 4.0f * ImGui::GetStyle().CellPadding.x + 1.0f;
+        }
+
+        void ConstrainInspectorWindow()
+        {
+            ImGui::SetNextWindowSizeConstraints({MinimumInspectorWidth, ImGui::GetStyle().WindowMinSize.y},
+                                                {FLT_MAX, FLT_MAX});
+        }
+
+        void ConstrainSplitEditor()
+        {
+            const auto& style = ImGui::GetStyle();
+            ImGui::SetNextWindowSizeConstraints({SplitContentWidth() + 2.0f * style.WindowPadding.x, style.WindowMinSize.y},
+                                                {FLT_MAX, FLT_MAX});
+        }
+
+        bool BeginInspectorSplit(const char* identifier, float initialWidth)
+        {
+            const float width = std::max(ImGui::GetContentRegionAvail().x, SplitContentWidth());
+            if (!ImGui::BeginTable(identifier, 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV
+                                   | ImGuiTableFlags_SizingFixedFit, {width, 0}))
+                return false;
+            ImGui::TableSetupColumn("Inspector", ImGuiTableColumnFlags_WidthFixed, initialWidth);
+            ImGui::TableSetupColumn("Preview", ImGuiTableColumnFlags_WidthStretch);
+
+            // ImGui 在 BeginTable 中恢复列宽并处理拖动，在第一行开始时才计算实际宽度。
+            auto& column = ImGui::GetCurrentTable()->Columns[0];
+            const float maximum = MinimumInspectorWidth + (width - SplitContentWidth());
+            const float requested = column.AutoFitQueue || column.WidthRequest <= 0 ? initialWidth : column.WidthRequest;
+            column.AutoFitQueue = 0;
+            column.WidthRequest = std::clamp(requested, MinimumInspectorWidth, maximum);
+            return true;
+        }
+
         std::filesystem::path GetEditorLayoutIniPath()
         {
             return Application::Get().GetExecutableDir() / "editor_layout.ini";

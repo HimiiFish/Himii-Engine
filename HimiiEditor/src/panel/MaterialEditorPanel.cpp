@@ -1,4 +1,5 @@
 #include "MaterialEditorPanel.h"
+#include "EditorLayoutDefaults.h"
 #include "InspectorControls.h"
 #include "panel/MaterialThumbnailUtility.h"
 
@@ -331,6 +332,7 @@ namespace Himii
         if (IsActiveMaterialDirty())
             panelTitle += "*";
 
+        EditorLayoutDefaults::ConstrainInspectorWindow();
         if (ImGui::Begin(panelTitle.c_str(), &isOpen))
             DrawMaterialProperties();
 

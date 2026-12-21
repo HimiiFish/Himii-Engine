@@ -1,7 +1,7 @@
 #include "Hepch.h"
 #include "EngineCore/Core/FileSystem.h"
 
-#include "Resource/PackFile.h"
+#include "Resource/PackFileReader.h"
 #include "EngineCore/Core/Log.h"
 
 #include <fstream>
@@ -66,7 +66,9 @@ namespace Himii
 
     std::string FileSystem::NormalizeRelativePath(std::string relativePath)
     {
-        return PackFileReader::NormalizeRelativePath(std::move(relativePath));
+        relativePath = PackFileReader::NormalizeRelativePath(std::move(relativePath));
+        relativePath.erase(0, relativePath.find_first_not_of('/'));
+        return relativePath;
     }
 
     std::optional<std::vector<uint8_t>> FileSystem::ReadLooseBytes(const std::string &relativePath)

@@ -25,7 +25,9 @@ namespace Himii
             std::sort(m_Entries.begin(), m_Entries.end(),
                       [](const ComponentInspectorEntry& left, const ComponentInspectorEntry& right)
                       {
-                          return left.displayOrder < right.displayOrder;
+                          if (left.displayOrder != right.displayOrder)
+                              return left.displayOrder < right.displayOrder;
+                          return left.componentTypeKey < right.componentTypeKey;
                       });
             m_IsSorted = true;
         }
@@ -191,7 +193,6 @@ namespace Himii
                 field("Intensity", target.Intensity, before.Intensity, after.Intensity);
                 if (!field.state.Filter.empty() && field.state.Mixed.count("Type"))
                     return;
-                field.Match("Selection Rule");
                 if (field.state.Filter.empty() || after.Type == LightType::Point)
                     field("Range", target.Range, before.Range, after.Range);
                 if (field.state.Filter.empty() || after.Type != LightType::Point)
@@ -345,7 +346,6 @@ namespace Himii
                     if (after.Source == MeshComponent::MeshSource::Builtin)
                     {
                         field.Match("Mesh Type");
-                        field.Match("Shading");
                     }
                     else
                     {
@@ -604,26 +604,53 @@ namespace Himii
             {
                 state.Filter = context.search;
                 PropertyTransfer search{state, true};
-                if (std::is_same_v<Component, RectTransformComponent> && context.entity.HasComponent<CanvasComponent>())
+                if constexpr (std::is_same_v<Component, RectTransformComponent>)
                 {
-                    search.Match("Driver");
-                    search.Match("Resolved Size");
+                    if (context.entity.HasComponent<CanvasComponent>())
+                        search.Match("Resolved Size");
+                    else if (std::any_of(context.targets.begin(), context.targets.end(), [&](Entity entity)
+                             { return context.scene && context.scene->IsLayoutControlled(entity); }))
+                    {
+                        search.Match("Controlled By");
+                        if (context.targets.size() == 1)
+                        {
+                            search.Match("Resolved Size");
+                            const auto& layout = context.scene->GetParentEntity(context.entity).GetComponent<UserInterfaceLayoutComponent>();
+                            if (layout.Direction != UserInterfaceLayoutComponent::Grid && !(layout.FillWidth && layout.FillHeight))
+                                search.Match("Size Delta");
+                        }
+                    }
+                    else if (context.userInterfaceDocument && context.targets.size() == 1 &&
+                             context.scene->GetParentEntity(context.entity))
+                    {
+                        search.Match("Anchor Preset");
+                        search.Match("Anchor Minimum");
+                        search.Match("Anchor Maximum");
+                        search.Match("Pivot");
+                        search.Match("Rotation");
+                        const auto span = inspected.AnchorMaximum - inspected.AnchorMinimum;
+                        if (span == glm::vec2(0))
+                        {
+                            if (ImStricmp(state.Filter.c_str(), "Width") == 0 || ImStricmp(state.Filter.c_str(), "Height") == 0)
+                                state.Filter = "Size";
+                            if (ImStricmp(state.Filter.c_str(), "Position X") == 0 || ImStricmp(state.Filter.c_str(), "Position Y") == 0)
+                                state.Filter = "Position";
+                            search.Match("Anchored Position");
+                            search.Match("Size Delta");
+                        }
+                        else
+                        {
+                            search.Match(span.x > 0 ? "Left" : "Position X");
+                            search.Match(span.x > 0 ? "Right" : "Width");
+                            search.Match(span.y > 0 ? "Bottom" : "Position Y");
+                            search.Match(span.y > 0 ? "Top" : "Height");
+                        }
+                    }
+                    else
+                        TransferProperties(search, inspected, inspected, inspected);
                 }
                 else
                     TransferProperties(search, inspected, inspected, inspected);
-                if constexpr (std::is_same_v<Component, RectTransformComponent>)
-                {
-                    if (context.userInterfaceDocument && context.targets.size() == 1 &&
-                        context.scene->GetParentEntity(context.entity))
-                    {
-                        search.Match("Preset");
-                        const auto span = inspected.AnchorMaximum - inspected.AnchorMinimum;
-                        search.Match(span.x > 0 ? "Left" : "Position X");
-                        search.Match(span.x > 0 ? "Right" : "Width");
-                        search.Match(span.y > 0 ? "Bottom" : "Position Y");
-                        search.Match(span.y > 0 ? "Top" : "Height");
-                    }
-                }
                 if (!search.matched)
                     return;
             }

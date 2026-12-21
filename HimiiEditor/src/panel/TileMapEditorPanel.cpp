@@ -1,5 +1,6 @@
 #include "TileMapEditorPanel.h"
 #include "InspectorControls.h"
+#include "EditorLayoutDefaults.h"
 #include "TilemapEditorUtility.h"
 
 #include "imgui.h"
@@ -170,7 +171,8 @@ namespace Himii
             return;
 
         ImGui::SetNextWindowSize(ImVec2(960.0f, 600.0f), ImGuiCond_FirstUseEver);
-        if (!ImGui::Begin("TileMap Setup", &isOpen))
+        EditorLayoutDefaults::ConstrainSplitEditor();
+        if (!ImGui::Begin("TileMap Setup", &isOpen, ImGuiWindowFlags_HorizontalScrollbar))
         {
             ImGui::End();
             return;
@@ -184,12 +186,8 @@ namespace Himii
             return;
         }
 
-        if (ImGui::BeginTable("##TileMapSetupSplit", 2,
-                              ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV
-                                  | ImGuiTableFlags_SizingFixedFit))
+        if (EditorLayoutDefaults::BeginInspectorSplit("##TileMapSetupSplit", LeftPanelWidth))
         {
-            ImGui::TableSetupColumn("Inspector", ImGuiTableColumnFlags_WidthFixed, LeftPanelWidth);
-            ImGui::TableSetupColumn("Preview", ImGuiTableColumnFlags_WidthStretch);
 
             ImGui::TableNextColumn();
             {
@@ -197,7 +195,9 @@ namespace Himii
                 if (ImGui::BeginChild("##TileMapSetupLeft", leftPanelSize, false,
                                       ImGuiWindowFlags_AlwaysVerticalScrollbar))
                 {
+                    BeginInspectorPropertiesStyle();
                     DrawLeftPanel();
+                    EndInspectorPropertiesStyle();
                 }
                 ImGui::EndChild();
             }

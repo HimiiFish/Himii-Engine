@@ -76,9 +76,6 @@ namespace Himii
     {
         NormalizeMeshComponentMaterialSlots(component);
 
-        if (component.Source == MeshComponent::MeshSource::Builtin)
-            DrawReadOnlyTextControl("Shading", "Lit", "Builtin meshes always render with the Lit pipeline.");
-
         auto assetManager = ResourceSystem::GetAssetManager();
         Ref<MeshAsset> meshAssetForSlots;
         if (component.Source == MeshComponent::MeshSource::Asset && assetManager

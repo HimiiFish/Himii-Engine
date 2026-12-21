@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.12)
 project(ResourcePacker)
 
 add_executable(ResourcePacker main.cpp)
+target_link_libraries(ResourcePacker PRIVATE HimiiPackFile)
 set_target_properties(ResourcePacker PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 himii_set_output_dirs(ResourcePacker)
 

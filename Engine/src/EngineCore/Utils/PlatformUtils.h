@@ -36,6 +36,8 @@ namespace Himii
         static int RunScriptBuild(const std::vector<std::string>& arguments, std::string& output);
         /// 引擎退出时终止当前构建及其子进程，禁止再启动新构建。
         static void ShutdownScriptBuild();
+        /// 在系统文件管理器中打开已有目录，返回启动是否成功。
+        static bool OpenDirectory(const std::filesystem::path& directory);
         static std::filesystem::path GetExecutableDirectory();
         static void SetDynamicLibrarySearchDirectory(const std::filesystem::path &directory);
         static bool SetEnvironmentVariableValue(const std::string &name, const std::string &value);

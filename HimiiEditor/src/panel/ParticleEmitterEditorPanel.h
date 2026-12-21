@@ -1,6 +1,7 @@
 #pragma once
 
 #include "EngineCore/Core/Core.h"
+#include "EditorLayoutDefaults.h"
 #include "Resource/Asset.h"
 #include "Module/Render/Renderer/OrthographicCamera.h"
 #include "Module/Render/RenderCore/Framebuffer.h"
@@ -14,9 +15,8 @@ namespace Himii
     class ParticleEmitterEditorPanel
     {
     public:
-        // 分割条缩放限制：按需修改以放宽或收紧预览/属性区最小宽度
-        static constexpr float MinPropertiesPanelWidth = 260.0f;  // 右侧属性面板最小宽度
-        static constexpr float MinPreviewWidth = 120.0f;         // 左侧预览区最小宽度
+        static constexpr float MinPropertiesPanelWidth = EditorLayoutDefaults::MinimumInspectorWidth;
+        static constexpr float MinPreviewWidth = EditorLayoutDefaults::MinimumPreviewWidth;
 
         ParticleEmitterEditorPanel();
 
@@ -42,6 +42,6 @@ namespace Himii
         float m_PreviewAccumulator = 0.0f;
 
         // 可拖拽分割：右侧属性面板宽度，用于调整预览与属性区比例
-        float m_PropertiesPanelWidth = 260.0f;
+        float m_PropertiesPanelWidth = MinPropertiesPanelWidth;
     };
 }

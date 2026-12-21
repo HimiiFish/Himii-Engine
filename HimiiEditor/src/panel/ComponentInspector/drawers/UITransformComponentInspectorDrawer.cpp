@@ -19,7 +19,7 @@ namespace Himii
 
         auto& component = drawContext.entity.GetComponent<RectTransformComponent>();
         Ref<Texture2D> icon =
-            drawContext.getComponentIcon ? drawContext.getComponentIcon("Rect Transform") : nullptr;
+            drawContext.getComponentIcon ? drawContext.getComponentIcon("Transform") : nullptr;
 
         DrawComponentInspectorHeaderUI(
             drawContext, "RectTransformComponent", "Rect Transform", icon,
@@ -30,16 +30,11 @@ namespace Himii
                     if (drawContext.scene && !drawContext.userInterfaceDocument)
                         drawContext.scene->SyncCanvasReferenceResolutionToTransform(drawContext.entity);
 
-                    DrawInspectorSectionHeader("Layout");
-                    DrawReadOnlyTextControl(
-                        "Driver", drawContext.userInterfaceDocument ? "Designer Preview" : "Game Target Size",
-                        "根矩形的逻辑尺寸由目标分辨率和 Canvas 缩放模式决定。");
-
                     char resolvedSizeBuffer[64];
                     std::snprintf(resolvedSizeBuffer, sizeof(resolvedSizeBuffer), "%.0f x %.0f",
                                   component.ResolvedSize.x, component.ResolvedSize.y);
                     DrawReadOnlyTextControl("Resolved Size", resolvedSizeBuffer,
-                                           "当前布局使用的逻辑宽度和高度。");
+                                           "逻辑尺寸由目标分辨率和 Canvas 缩放模式决定。");
                     return;
                 }
 
@@ -47,8 +42,7 @@ namespace Himii
                 {
                     if (!drawContext.scene || !drawContext.scene->IsLayoutControlled(target))
                         continue;
-                    DrawInspectorSectionHeader("Layout");
-                    DrawReadOnlyTextControl("Driver", "Parent UI Layout",
+                    DrawReadOnlyTextControl("Controlled By", "Parent UI Layout",
                         "Disable the parent layout to edit anchors and position.");
                     if (drawContext.targets.size() == 1)
                     {
@@ -69,28 +63,8 @@ namespace Himii
                 const bool single = drawContext.userInterfaceDocument && drawContext.targets.size() == 1;
                 Entity parent = single && drawContext.scene ? drawContext.scene->GetParentEntity(drawContext.entity) : Entity{};
                 const bool editableLayout = single && parent && parent.HasComponent<RectTransformComponent>();
-                DrawInspectorSectionHeader("Anchors");
-                if (editableLayout)
-                {
-                    DrawPropertyRow("Preset", [&]()
-                    {
-                        auto minimum = component.AnchorMinimum;
-                        auto maximum = component.AnchorMaximum;
-                        bool alignPivot = false, snap = false;
-                        if (DrawAnchorPresetPicker(minimum, maximum, alignPivot, snap))
-                            DesignerLayout::ApplyAnchors(component, parent.GetComponent<RectTransformComponent>().ResolvedSize,
-                                                         minimum, maximum, alignPivot, snap);
-                    });
-                }
-                DrawVec2AxisControl("Anchor Minimum", component.AnchorMinimum, 0.5f);
-                component.AnchorMinimum = glm::clamp(component.AnchorMinimum, glm::vec2(0.0f), glm::vec2(1.0f));
-                DrawVec2AxisControl("Anchor Maximum", component.AnchorMaximum, 0.5f);
-                component.AnchorMaximum = glm::clamp(component.AnchorMaximum, component.AnchorMinimum, glm::vec2(1.0f));
-
-                DrawInspectorSectionHeader("Transform");
-                DrawVec2Control("Pivot", component.Pivot, 0.01f, 0.0f, 1.0f, nullptr, true, glm::vec2(0.5f));
-                component.Pivot = glm::clamp(component.Pivot, glm::vec2(0.0f), glm::vec2(1.0f));
-                if (editableLayout)
+                const bool fixedSize = component.AnchorMinimum == component.AnchorMaximum;
+                if (editableLayout && !fixedSize)
                 {
                     for (int axis = 0; axis < 2; ++axis)
                     {
@@ -119,13 +93,38 @@ namespace Himii
                 else
                 {
                     DrawVec2AxisControl("Anchored Position", component.AnchoredPosition, 0.0f);
-                    DrawVec2Control("Size Delta", component.SizeDelta, 1.0f, 0.0f, 0.0f, nullptr, true, glm::vec2(100));
+                    if (editableLayout)
+                    {
+                        SetNextInspectorPropertyKey("Size Delta");
+                        DrawVec2Control("Size", component.SizeDelta, 1.0f, 0.01f, 100000.0f, nullptr, true, glm::vec2(100));
+                    }
+                    else
+                        DrawVec2Control("Size Delta", component.SizeDelta, 1.0f, 0.0f, 0.0f, nullptr, true, glm::vec2(100));
                 }
 
                 float rotationDegrees = glm::degrees(component.RotationRadians);
                 DrawFloatControl("Rotation", rotationDegrees, 0.1f);
                 if (rotationDegrees != glm::degrees(component.RotationRadians))
                     component.RotationRadians = glm::radians(rotationDegrees);
+                if (editableLayout)
+                {
+                    DrawPropertyRow("Anchor Preset", [&]()
+                    {
+                        auto minimum = component.AnchorMinimum;
+                        auto maximum = component.AnchorMaximum;
+                        bool alignPivot = false, snap = false;
+                        if (DrawAnchorPresetPicker(minimum, maximum, alignPivot, snap))
+                            DesignerLayout::ApplyAnchors(component, parent.GetComponent<RectTransformComponent>().ResolvedSize,
+                                                         minimum, maximum, alignPivot, snap);
+                    });
+                }
+                DrawVec2AxisControl("Anchor Minimum", component.AnchorMinimum, 0.5f);
+                component.AnchorMinimum = glm::clamp(component.AnchorMinimum, glm::vec2(0.0f), glm::vec2(1.0f));
+                DrawVec2AxisControl("Anchor Maximum", component.AnchorMaximum, 0.5f);
+                component.AnchorMaximum = glm::clamp(component.AnchorMaximum, component.AnchorMinimum, glm::vec2(1.0f));
+
+                DrawVec2Control("Pivot", component.Pivot, 0.01f, 0.0f, 1.0f, nullptr, true, glm::vec2(0.5f));
+                component.Pivot = glm::clamp(component.Pivot, glm::vec2(0.0f), glm::vec2(1.0f));
             },
             [&]() { drawContext.entity.RemoveComponent<RectTransformComponent>(); });
     }
@@ -135,7 +134,7 @@ namespace Himii
         RectTransformComponentInspectorRegistrar()
         {
             ComponentInspectorRegistry::Get().RegisterComponentInspector<RectTransformComponent>(
-                "RectTransformComponent", "Rect Transform", "Rect Transform", 200,
+                "RectTransformComponent", "Rect Transform", "Transform", 0,
                 &DrawRectTransformComponentInspectorUserInterface);
         }
     };

@@ -22,12 +22,6 @@ namespace Himii
             drawContext, "CanvasComponent", "Canvas", icon,
             [&]()
             {
-                DrawInspectorSectionHeader("Render");
-                DrawReadOnlyTextControl(
-                    "Render Mode", "Screen Space Overlay",
-                    "当前仅支持屏幕空间叠加；世界空间模式尚未开放。");
-
-                DrawInspectorSectionHeader("Scaler");
                 {
                     const char* scaleModeLabels[] = {
                         "Constant Pixel Size", "Match Width or Height", "Expand", "Shrink"};
@@ -37,7 +31,11 @@ namespace Himii
                         [&](int newIndex)
                         {
                             component.ScaleMode = static_cast<CanvasScaleMode>(newIndex);
-                        });
+                        }, true, static_cast<int>(CanvasScaleMode::ScaleWithScreenSize));
+                    if (component.ScaleMode == CanvasScaleMode::Expand)
+                        DrawInspectorTooltipIfHovered("Show the entire design and extend the canvas on the longer axis.");
+                    else if (component.ScaleMode == CanvasScaleMode::Shrink)
+                        DrawInspectorTooltipIfHovered("Fill the screen and crop the design where necessary.");
                 }
 
                 DrawVec2Control("Reference Resolution", component.ReferenceResolution, 1.0f, 1.0f,
@@ -51,11 +49,6 @@ namespace Himii
                         glm::clamp(component.MatchWidthOrHeight, 0.0f, 1.0f);
                 }
 
-                if (component.ScaleMode == CanvasScaleMode::Expand)
-                    DrawReadOnlyTextControl("Fit", "Show full design", "Extra space appears on the wider or taller axis.");
-                if (component.ScaleMode == CanvasScaleMode::Shrink)
-                    DrawReadOnlyTextControl("Fit", "Fill screen", "The screen can crop part of the design.");
-
                 if (drawContext.scene && !drawContext.userInterfaceDocument)
                     drawContext.scene->SyncCanvasReferenceResolutionToTransform(drawContext.entity);
             },
@@ -67,7 +60,7 @@ namespace Himii
         CanvasComponentInspectorRegistrar()
         {
             ComponentInspectorRegistry::Get().RegisterComponentInspector<CanvasComponent>(
-                "CanvasComponent", "Canvas", "Canvas", 190, &DrawCanvasComponentInspectorUI);
+                "CanvasComponent", "Canvas", "Canvas", 1, &DrawCanvasComponentInspectorUI);
         }
     };
 

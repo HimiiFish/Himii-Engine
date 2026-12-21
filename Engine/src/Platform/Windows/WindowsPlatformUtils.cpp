@@ -242,6 +242,11 @@ namespace Himii
         return status == 0;
     }
 
+    bool PlatformProcess::OpenDirectory(const std::filesystem::path& directory)
+    {
+        return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", directory.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32;
+    }
+
     bool PlatformProcess::StartProgram(const std::filesystem::path& program,
                                        const std::vector<std::string>& arguments, std::string* output)
     {

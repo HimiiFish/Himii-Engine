@@ -1,4 +1,5 @@
 #include "SceneHierarchyPanel.h"
+#include "EditorLayoutDefaults.h"
 #include "Module/UserInterface/UserInterfaceAsset.h"
 #include "ScriptSource.h"
 #include "commands/EditorCommandHistory.h"
@@ -418,6 +419,7 @@ namespace Himii
             DrawHierarchy();
         ImGui::End();
 
+        EditorLayoutDefaults::ConstrainInspectorWindow();
         ImGui::Begin("Properties", nullptr, ImGuiWindowFlags_NoCollapse);
         DrawProperties();
         ImGui::End();

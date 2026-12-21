@@ -105,9 +105,7 @@ namespace Himii
                     DrawFloatControl("Ambient Intensity", component.AmbientIntensity, 0.01f, 0.0f, 0.0f, nullptr,
                                      nullptr, true, 0.15f);
 
-                    DrawReadOnlyTextControl(
-                            "Note", "IBL preferred",
-                            "When Environment Map bakes successfully, IBL replaces constant Ambient. First enabled Environment wins.");
+                    DrawInspectorTooltipIfHovered("A baked environment map overrides ambient lighting.");
                 },
                 [&]() { drawContext.entity.RemoveComponent<EnvironmentComponent>(); });
     }

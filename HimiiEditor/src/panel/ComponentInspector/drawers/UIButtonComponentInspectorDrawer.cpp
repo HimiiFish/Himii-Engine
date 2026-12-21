@@ -19,14 +19,12 @@ namespace Himii
             drawContext, "UIButtonComponent", "Button", icon,
             [&]()
             {
-                DrawInspectorSectionHeader("Interaction");
-                DrawCheckboxControl("Interactable", component.Interactable);
+                DrawCheckboxControl("Interactable", component.Interactable, true);
 
-                DrawInspectorSectionHeader("Style");
-                DrawColorControl("Normal", component.Colors.NormalColor);
-                DrawColorControl("Highlighted", component.Colors.HighlightedColor);
-                DrawColorControl("Pressed", component.Colors.PressedColor);
-                DrawColorControl("Disabled", component.Colors.DisabledColor);
+                DrawColorControl("Normal", component.Colors.NormalColor, UIButtonColorBlock{}.NormalColor);
+                DrawColorControl("Highlighted", component.Colors.HighlightedColor, UIButtonColorBlock{}.HighlightedColor);
+                DrawColorControl("Pressed", component.Colors.PressedColor, UIButtonColorBlock{}.PressedColor);
+                DrawColorControl("Disabled", component.Colors.DisabledColor, UIButtonColorBlock{}.DisabledColor);
 
                 if (!drawContext.entity.HasComponent<UIImageComponent>())
                 {
@@ -43,7 +41,7 @@ namespace Himii
         UIButtonComponentInspectorRegistrar()
         {
             ComponentInspectorRegistry::Get().RegisterComponentInspector<UIButtonComponent>(
-                "UIButtonComponent", "Button", "Button", 220, &DrawUIButtonComponentInspectorUI);
+                "UIButtonComponent", "Button", "Button", 6, &DrawUIButtonComponentInspectorUI);
         }
     };
 

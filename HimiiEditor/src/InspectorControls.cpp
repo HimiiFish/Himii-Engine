@@ -25,6 +25,7 @@ namespace Himii
     namespace
     {
         constexpr float InspectorFloatResetEpsilon = 0.0001f;
+        int inspectorStyleDepth = 0;
 
         bool IsFloatNear(float left, float right)
         {
@@ -51,6 +52,7 @@ namespace Himii
 
     void BeginInspectorPropertiesStyle()
     {
+        ++inspectorStyleDepth;
         const ImGuiStyle& style = ImGui::GetStyle();
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
                             ImVec2(style.ItemSpacing.x, style.ItemSpacing.y * 0.5f));
@@ -61,6 +63,7 @@ namespace Himii
     void EndInspectorPropertiesStyle()
     {
         ImGui::PopStyleVar(2);
+        --inspectorStyleDepth;
     }
 
     void DrawInspectorTooltipIfHovered(const char* tooltipText)
@@ -134,9 +137,17 @@ namespace Himii
             && !ImStristr(currentKey.c_str(), nullptr, currentProperties->Filter.c_str(), nullptr))
             return;
 
+        // 独立编辑器按窗口保留列宽。表格绘制可能扩容 ImGuiStorage，避免跨控件保存内部指针。
+        auto* window = ImGui::GetCurrentWindow();
         float* preference = currentProperties ? currentProperties->LabelWidth : nullptr;
+        const bool useWindowWidth = !preference && inspectorStyleDepth > 0;
+        const float storedWidth = useWindowWidth
+            ? window->StateStorage.GetFloat(window->ID, InspectorLabelColumnWidth) : InspectorLabelColumnWidth;
+        float windowWidth = storedWidth;
+        if (useWindowWidth)
+            preference = &windowWidth;
         const float maximum = std::max(54.0f, ImGui::GetContentRegionAvail().x - 160.0f);
-        const float width = preference ? std::clamp(*preference, 54.0f, maximum) : InspectorLabelColumnWidth;
+        const float width = std::clamp(preference ? *preference : InspectorLabelColumnWidth, 54.0f, maximum);
         ImGui::PushID(currentKey.c_str());
         if (ImGui::BeginTable("##PropertyRow", 3,
                               ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp))
@@ -198,6 +209,8 @@ namespace Himii
             }
             ImGui::EndTable();
         }
+        if (useWindowWidth && windowWidth != storedWidth)
+            window->StateStorage.SetFloat(window->ID, windowWidth);
         DrawInspectorTooltipIfHovered(tooltipText);
         ImGui::PopID();
     }
@@ -961,10 +974,37 @@ namespace Himii
 
     void DrawInspectorSectionHeader(const char* title, const char* tooltipText)
     {
+        auto* window = ImGui::GetCurrentWindow();
+        if (window->SkipItems || (currentProperties && !currentProperties->Filter.empty()))
+            return;
+
         ImGui::Spacing();
-        if (!currentProperties || currentProperties->Filter.empty())
-            ImGui::SeparatorText(title);
-        DrawInspectorTooltipIfHovered(tooltipText);
+        const float fontSize = ImGui::GetFontSize();
+        const float height = std::max(ImGui::GetFrameHeight(), std::round(fontSize * 1.65f));
+        const float inset = std::round(fontSize * 0.7f);
+        const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+        const ImVec2 start = ImGui::GetCursorScreenPos();
+        const ImRect bounds(start, ImVec2(start.x + width, start.y + height));
+        const ImVec2 textSize = ImGui::CalcTextSize(title);
+        // 标题背景铺满可用宽度，自动调整大小的弹窗只按标题文字计算最小宽度。
+        ImGui::ItemSize(ImVec2(std::min(width, textSize.x + 2 * inset), height));
+        if (!ImGui::ItemAdd(bounds, 0))
+            return;
+
+        auto* drawing = window->DrawList;
+        drawing->AddRectFilled(bounds.Min, bounds.Max, ImGui::GetColorU32(ImGuiCol_Header),
+                               ImGui::GetStyle().FrameRounding);
+        const float markerWidth = std::max(2.0f, std::round(fontSize * 0.18f));
+        drawing->AddRectFilled(start, ImVec2(start.x + std::min(width, markerWidth), bounds.Max.y),
+                               ImGui::GetColorU32(ImGuiCol_CheckMark));
+        const float right = bounds.Max.x - inset;
+        if (width > 2 * inset)
+            ImGui::RenderTextEllipsis(drawing, ImVec2(start.x + inset, start.y + (height - textSize.y) * 0.5f),
+                                      ImVec2(right, bounds.Max.y), right, title, nullptr, &textSize);
+        if (textSize.x + 2 * inset > width && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+            ImGui::SetTooltip("%s%s%s", title, tooltipText && *tooltipText ? "\n" : "", tooltipText ? tooltipText : "");
+        else
+            DrawInspectorTooltipIfHovered(tooltipText);
     }
 
     void DrawActionButtonRow(const char* label, const std::function<void()>& drawButtons)

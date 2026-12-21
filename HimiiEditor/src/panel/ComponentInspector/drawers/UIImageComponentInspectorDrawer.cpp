@@ -20,7 +20,6 @@ namespace Himii
             drawContext, "UIImageComponent", "Image", icon,
             [&]()
             {
-                DrawInspectorSectionHeader("Appearance");
                 DrawTextureAssignControl("Texture", component.Texture, component.TextureHandle);
                 DrawColorControl("Color", component.Color);
             },
@@ -32,7 +31,7 @@ namespace Himii
         UIImageComponentInspectorRegistrar()
         {
             ComponentInspectorRegistry::Get().RegisterComponentInspector<UIImageComponent>(
-                "UIImageComponent", "Image", "Image", 210, &DrawUIImageComponentInspectorUI);
+                "UIImageComponent", "Image", "Image", 4, &DrawUIImageComponentInspectorUI);
         }
     };
 

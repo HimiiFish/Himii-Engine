@@ -1,4 +1,5 @@
 #include "EditorLayer.h"
+#include "InspectorControls.h"
 #include "panel/DesignerLayout.h"
 #include "EditorLayoutDefaults.h"
 #include "imgui.h"
@@ -361,7 +362,8 @@ namespace Himii
             return;
         }
 
-        UpdateBuildPipelineSession();
+        if (const auto message = m_BuildSettingsPanel.Update(); !message.empty())
+            m_ConsolePanel.RecordBuildStage(message);
 
         const bool buildPipelineLocksEditor = IsBuildPipelineBusy();
         if (Project::GetActive() && !buildPipelineLocksEditor)
@@ -799,7 +801,7 @@ namespace Himii
             ImGuiIO &io = ImGui::GetIO();
             ImGuiStyle &style = ImGui::GetStyle();
             float minWinSizeX = style.WindowMinSize.x;
-            style.WindowMinSize.x = 370.0f;
+            style.WindowMinSize.x = EditorLayoutDefaults::MinimumInspectorWidth;
 
             DrawMainMenuBar();
 
@@ -819,7 +821,10 @@ namespace Himii
 
             ImGui::End();
 
-            DrawBuildProgressModal();
+            m_BuildSettingsPanel.OnImGuiRender([this](const auto& scene, auto& error)
+            {
+                return FlushProjectStateForBuild(scene, error);
+            });
             DrawUnsavedMaterialsModal();
             if (const auto handle = m_ContentBrowserPanel.ConsumeUserInterfaceRequest(); handle != 0)
                 m_UserInterfaceEditorPanel.Open(handle);
@@ -2098,7 +2103,7 @@ namespace Himii
                     DrawStatisticsMenu(m_SceneStatistics);
                     ImGui::EndMenu();
                 }
-                ImGui::SeparatorText("Gizmos");
+                DrawInspectorSectionHeader("Gizmos");
                 ImGui::Checkbox("Physics colliders", &EditorSettings::Get().ShowPhysicsColliders);
                 ImGui::Checkbox("Selected light", &m_ShowLightGizmos);
                 ImGui::Checkbox("Selected camera", &m_ShowCameraGizmos);
@@ -2108,7 +2113,7 @@ namespace Himii
                     ImGui::Checkbox("World axes", &m_UseWorldCoordinates);
                     ImGui::Checkbox("Selection center", &m_UseSelectionCenter);
                 }
-                ImGui::SeparatorText("Snapping");
+                DrawInspectorSectionHeader("Snapping");
                 ImGui::Checkbox("Always snap", &m_SnappingEnabled);
                 ImGui::PushItemWidth(size * 4);
                 ImGui::DragFloat("Move", &m_TranslationStep, 0.01f, 0.001f, 10000.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
@@ -2584,6 +2589,7 @@ namespace Himii
             Project::InitializeGameplayDefaultFont();
             RefreshEditorSkyboxForActiveProject();
             m_ProjectSettingsPanel.Reset();
+            m_BuildSettingsPanel.Reset();
             m_UserInterfaceEditorPanel.Reset();
 
             // 更新最近项目列表
@@ -2868,8 +2874,8 @@ namespace Himii
                 SaveProject();
             if (ImGui::MenuItem("Project Settings...", nullptr, false, Project::GetActive() != nullptr))
                 m_ShowProjectSettings = true;
-            if (ImGui::MenuItem("Build Project...", nullptr, false, !IsBuildPipelineBusy()))
-                BuildProject();
+            if (ImGui::MenuItem("Build Settings...", nullptr, false, !IsBuildPipelineBusy()))
+                m_BuildSettingsPanel.Open();
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("Edit"))
@@ -2942,7 +2948,7 @@ namespace Himii
         ImGui::EndMenuBar();
     }
 
-    bool EditorLayer::FlushProjectStateForBuild(std::string& errorMessage)
+    bool EditorLayer::FlushProjectStateForBuild(const std::filesystem::path& startupScene, std::string& errorMessage)
     {
         if (!Project::GetActive())
         {
@@ -2975,15 +2981,14 @@ namespace Himii
         if (m_AnimationEditorPanel.SaveActiveAnimationAsset())
             HIMII_CORE_INFO("Build Project: animation asset saved.");
 
-        const ProjectConfig& projectConfiguration = Project::GetConfig();
-        if (projectConfiguration.StartScene.empty())
+        if (startupScene.empty())
         {
             errorMessage = "Project Start Scene is empty. Set Project Settings → Start Scene before building.";
             return false;
         }
 
         const std::filesystem::path startSceneAbsolutePath =
-                Project::GetAssetDirectory() / projectConfiguration.StartScene;
+                Project::GetAssetDirectory() / startupScene;
         if (!std::filesystem::exists(startSceneAbsolutePath))
         {
             errorMessage = "Start Scene file missing: " + startSceneAbsolutePath.string();
@@ -3018,7 +3023,7 @@ namespace Himii
             HIMII_CORE_WARNING(
                     "Build Project: open scene is not the Start Scene. "
                     "Package will launch '{0}' from disk (current editor scene is not the start scene).",
-                    projectConfiguration.StartScene.string());
+                    startupScene.string());
         }
 
         if (m_EditorScenePath.empty())
@@ -3047,167 +3052,9 @@ namespace Himii
         return true;
     }
 
-    void EditorLayer::BuildProject()
-    {
-        if (IsBuildPipelineBusy())
-            return;
-
-        if (!Project::GetActive())
-        {
-            HIMII_CORE_ERROR("Build Project: no active project.");
-            return;
-        }
-
-        std::string flushErrorMessage;
-        if (!FlushProjectStateForBuild(flushErrorMessage))
-        {
-            HIMII_CORE_ERROR("Build Project failed: {0}", flushErrorMessage);
-            m_BuildPipelineUiState = BuildPipelineUiState::Failed;
-            m_BuildResultMessage = flushErrorMessage;
-            m_BuildProgressStageLabel = "Build failed";
-            m_BuildProgressNormalized = 0.0f;
-            m_BuildProgressModalOpenRequested = true;
-            return;
-        }
-
-        const std::string filepath = FileDialog::SaveFile("Executable (*.exe)\0*.exe\0");
-        if (filepath.empty())
-            return;
-
-        m_ConsolePanel.OnBuildStarted();
-        const ProjectBuildPipelineResult beginResult =
-                ProjectBuildPipeline::BeginSession(std::filesystem::path(filepath));
-        if (!beginResult.Succeeded)
-        {
-            m_ConsolePanel.RecordBuildStage(beginResult.ErrorMessage);
-            HIMII_CORE_ERROR("Build Project failed: {0}", beginResult.ErrorMessage);
-            m_BuildPipelineUiState = BuildPipelineUiState::Failed;
-            m_BuildResultMessage = beginResult.ErrorMessage;
-            m_BuildProgressStageLabel = "Build failed";
-            m_BuildProgressNormalized = 0.0f;
-            m_BuildProgressModalOpenRequested = true;
-            return;
-        }
-
-        m_BuildOutputDirectory = std::filesystem::path(filepath).parent_path();
-        m_BuildPipelineUiState = BuildPipelineUiState::Running;
-        m_BuildProgressStageLabel = "Compiling Release GameAssembly...";
-        m_BuildProgressNormalized = 0.1f;
-        m_BuildResultMessage.clear();
-        m_BuildProgressModalOpenRequested = true;
-    }
-
     bool EditorLayer::IsBuildPipelineBusy() const
     {
-        return m_BuildPipelineUiState == BuildPipelineUiState::Running
-                || ProjectBuildPipeline::IsSessionActive();
-    }
-
-    void EditorLayer::UpdateBuildPipelineSession()
-    {
-        if (m_BuildPipelineUiState != BuildPipelineUiState::Running)
-            return;
-
-        ProjectBuildPipelineProgress progress;
-        const bool stillRunning = ProjectBuildPipeline::UpdateSession(progress);
-        m_ConsolePanel.RecordBuildStage(progress.StageLabel);
-        m_BuildProgressStageLabel = progress.StageLabel;
-        m_BuildProgressNormalized = progress.ProgressNormalized;
-
-        if (stillRunning)
-            return;
-
-        const ProjectBuildPipelineResult sessionResult = ProjectBuildPipeline::GetSessionResult();
-        m_BuildOutputDirectory = ProjectBuildPipeline::GetSessionOutputDirectory();
-
-        if (sessionResult.Succeeded)
-        {
-            m_BuildPipelineUiState = BuildPipelineUiState::Succeeded;
-            m_BuildResultMessage = "Build completed successfully.";
-            m_ConsolePanel.RecordBuildStage(m_BuildResultMessage + " " + m_BuildOutputDirectory.u8string());
-            m_BuildProgressNormalized = 1.0f;
-            m_BuildProgressStageLabel = "Build succeeded";
-            HIMII_CORE_INFO("Build Project completed: {0}", m_BuildOutputDirectory.string());
-            OpenBuildOutputDirectory(m_BuildOutputDirectory);
-        }
-        else
-        {
-            m_BuildPipelineUiState = BuildPipelineUiState::Failed;
-            m_BuildResultMessage = sessionResult.ErrorMessage.empty()
-                                           ? "Build failed."
-                                           : sessionResult.ErrorMessage;
-            m_ConsolePanel.RecordBuildStage(m_BuildResultMessage);
-            HIMII_CORE_ERROR("Build Project failed: {0}", m_BuildResultMessage);
-        }
-    }
-
-    void EditorLayer::DrawBuildProgressModal()
-    {
-        if (m_BuildProgressModalOpenRequested)
-        {
-            ImGui::OpenPopup("Build Project");
-            m_BuildProgressModalOpenRequested = false;
-        }
-
-        // Escape can dismiss ImGui modals; keep the progress dialog open while packaging runs (C1).
-        if (m_BuildPipelineUiState == BuildPipelineUiState::Running && !ImGui::IsPopupOpen("Build Project"))
-            ImGui::OpenPopup("Build Project");
-
-        if (m_BuildPipelineUiState == BuildPipelineUiState::Idle)
-            return;
-
-        ImGui::SetNextWindowSize(ImVec2(420.0f, 0.0f), ImGuiCond_Appearing);
-        if (!ImGui::BeginPopupModal("Build Project", nullptr,
-                                    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove))
-            return;
-
-        ImGui::TextUnformatted(m_BuildProgressStageLabel.c_str());
-        ImGui::ProgressBar(m_BuildProgressNormalized, ImVec2(-1.0f, 0.0f));
-
-        if (m_BuildPipelineUiState == BuildPipelineUiState::Running)
-        {
-            ImGui::TextUnformatted("Please wait. The editor is locked until the build finishes.");
-        }
-        else if (m_BuildPipelineUiState == BuildPipelineUiState::Succeeded)
-        {
-            ImGui::TextWrapped("%s", m_BuildResultMessage.c_str());
-            if (!m_BuildOutputDirectory.empty())
-                ImGui::TextWrapped("Output: %s", m_BuildOutputDirectory.string().c_str());
-            if (ImGui::Button("OK", ImVec2(120.0f, 0.0f)))
-            {
-                m_BuildPipelineUiState = BuildPipelineUiState::Idle;
-                ImGui::CloseCurrentPopup();
-            }
-        }
-        else if (m_BuildPipelineUiState == BuildPipelineUiState::Failed)
-        {
-            ImGui::TextWrapped("%s", m_BuildResultMessage.c_str());
-            if (ImGui::Button("OK", ImVec2(120.0f, 0.0f)))
-            {
-                m_BuildPipelineUiState = BuildPipelineUiState::Idle;
-                ImGui::CloseCurrentPopup();
-            }
-        }
-
-        ImGui::EndPopup();
-    }
-
-    void EditorLayer::OpenBuildOutputDirectory(const std::filesystem::path& directoryPath)
-    {
-        if (directoryPath.empty() || !std::filesystem::exists(directoryPath))
-            return;
-
-#ifdef HIMII_PLATFORM_WINDOWS
-        const std::wstring wideDirectoryPath = directoryPath.wstring();
-        const HINSTANCE shellResult = ShellExecuteW(
-                nullptr, L"open", wideDirectoryPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        if (reinterpret_cast<INT_PTR>(shellResult) <= 32)
-        {
-            HIMII_CORE_WARNING("Failed to open build output directory: {0}", directoryPath.string());
-        }
-#else
-        HIMII_CORE_INFO("Build output directory: {0}", directoryPath.string());
-#endif
+        return ProjectBuildPipeline::IsSessionActive();
     }
 
     void EditorLayer::OpenCSProject()

@@ -1,5 +1,6 @@
 #include "Hepch.h"
 #include "UserInterfaceEditorPanel.h"
+#include "EditorLayoutDefaults.h"
 #include "ContentBrowserPanel.h"
 #include "SceneHierarchyPanel.h"
 #include "commands/EditorCommandHistory.h"
@@ -10,6 +11,7 @@
 #include "InspectorControls.h"
 #include "Module/Render/RenderCore/Framebuffer.h"
 #include <cmath>
+#include <cfloat>
 #include "Project/Project.h"
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -1135,33 +1137,57 @@ namespace Himii
                 "Right-click: Guides   Ctrl: Multi-select or bypass snap during drag   Shift: Constrain   Alt: Resize from center   Esc: Cancel");
         }
 
+        static float WorkspaceWidth()
+        {
+            return 3.0f * EditorLayoutDefaults::MinimumInspectorWidth + 2.0f * ImGui::GetStyle().DockingSeparatorSize;
+        }
+
         void DrawWorkspace(ImGuiID dock, ContentBrowserPanel& browser)
         {
             LayoutReady = true;
             const std::string hierarchy = "Hierarchy###Hierarchy" + Identifier;
             const std::string design = "Designer###Designer" + Identifier;
             const std::string details = "Details###Details" + Identifier;
+            const auto available = ImGui::GetContentRegionAvail();
+            const ImVec2 workspaceSize(std::max(available.x, WorkspaceWidth()), std::max(1.0f, available.y));
+            // 分隔条限制在 DockSpace 内计算，停靠完成后恢复外层窗口样式。
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize,
+                                ImVec2(EditorLayoutDefaults::MinimumInspectorWidth, ImGui::GetStyle().WindowMinSize.y));
             if (ResetLayout || !ImGui::DockBuilderGetNode(dock))
             {
                 ResetLayout = false;
                 ImGui::DockBuilderRemoveNode(dock);
                 ImGui::DockBuilderAddNode(dock, ImGuiDockNodeFlags_DockSpace);
-                ImGui::DockBuilderSetNodeSize(dock, ImGui::GetContentRegionAvail());
+                ImGui::DockBuilderSetNodeSize(dock, workspaceSize);
                 ImGuiID middle = dock;
                 const auto left = ImGui::DockBuilderSplitNode(middle, ImGuiDir_Left, 0.22f, nullptr, &middle);
                 const auto right = ImGui::DockBuilderSplitNode(middle, ImGuiDir_Right, 0.36f, nullptr, &middle);
+                if (auto* node = ImGui::DockBuilderGetNode(right))
+                    node->SizeRef.x = std::max(node->SizeRef.x, EditorLayoutDefaults::MinimumInspectorWidth);
                 ImGui::DockBuilderDockWindow(hierarchy.c_str(), left);
                 ImGui::DockBuilderDockWindow(details.c_str(), right);
                 ImGui::DockBuilderDockWindow(design.c_str(), middle);
                 ImGui::DockBuilderFinish(dock);
             }
+            // 恢复布局时 ImGui 直接读取侧栏的 SizeRef，不经过分隔条的拖动限制。
+            if (auto* window = ImGui::FindWindowByName(details.c_str()); window && window->DockId)
+            {
+                auto* node = ImGui::DockBuilderGetNode(window->DockId);
+                while (node && node->ParentNode && node->ParentNode->SplitAxis == ImGuiAxis_Y)
+                    node = node->ParentNode;
+                if (node && node->ParentNode && !node->HasCentralNodeChild)
+                    node->SizeRef.x = std::max(node->SizeRef.x, EditorLayoutDefaults::MinimumInspectorWidth);
+            }
             ImGuiWindowClass workspace;
             workspace.ClassId = dock;
             workspace.DockingAllowUnclassed = false;
-            ImGui::DockSpace(dock, {}, ImGuiDockNodeFlags_None, &workspace);
+            ImGui::DockSpace(dock, workspaceSize, ImGuiDockNodeFlags_None, &workspace);
+            ImGui::PopStyleVar();
             const auto panel = [&](const std::string& title, auto draw)
             {
                 ImGui::SetNextWindowClass(&workspace);
+                if (title == details)
+                    EditorLayoutDefaults::ConstrainInspectorWindow();
                 if (ImGui::Begin(title.c_str(), nullptr, ImGuiWindowFlags_NoCollapse))
                 {
                     Focused |= ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
@@ -1181,7 +1207,10 @@ namespace Himii
             const auto path = ResolveDocumentPath(Handle);
             const auto name = path.empty() ? std::string("Missing UI asset") : path.filename().u8string();
             const auto title = name + "###UserInterface" + Identifier;
-            ImGui::SetNextWindowSize({1100, 690}, ImGuiCond_FirstUseEver);
+            const auto& style = ImGui::GetStyle();
+            const float minimumWidth = WorkspaceWidth() + 2.0f * style.WindowPadding.x;
+            ImGui::SetNextWindowSize({std::max(1100.0f, minimumWidth), 690}, ImGuiCond_FirstUseEver);
+            ImGui::SetNextWindowSizeConstraints({minimumWidth, style.WindowMinSize.y}, {FLT_MAX, FLT_MAX});
             if (FocusRequested)
                 ImGui::SetNextWindowFocus();
             FocusRequested = false;
@@ -1194,7 +1223,7 @@ namespace Himii
             const auto cursor = History.GetCursor();
             // 撤销栈达到容量后，新增操作不再改变游标。
             const auto previous = cursor ? &History.GetDescription(cursor - 1) : nullptr;
-            const bool visible = ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_NoScrollbar |
+            const bool visible = ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_HorizontalScrollbar |
                 ImGuiWindowFlags_NoScrollWithMouse | (Dirty ? ImGuiWindowFlags_UnsavedDocument : 0));
             const auto dock = ImGui::GetID("Workspace");
             if (visible)

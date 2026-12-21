@@ -280,6 +280,11 @@ namespace Himii {
         return true;
     }
 
+    bool PlatformProcess::OpenDirectory(const std::filesystem::path& directory)
+    {
+        return StartProgram(FindProgram("xdg-open"), {directory.u8string()});
+    }
+
     bool PlatformProcess::StartProgram(const std::filesystem::path& program,
                                        const std::vector<std::string>& arguments, std::string* output)
     {

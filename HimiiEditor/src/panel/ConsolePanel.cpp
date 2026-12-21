@@ -1,5 +1,6 @@
 #include "Hepch.h"
 #include "ConsolePanel.h"
+#include "InspectorControls.h"
 #include "Module/Script/ScriptCompiler.h"
 #include "Module/Script/ScriptIDELauncher.h"
 #include "Project/Project.h"
@@ -323,12 +324,12 @@ namespace Himii
         {
             if (!m_ProjectStages.empty())
             {
-                ImGui::SeparatorText("Project Build");
+                DrawInspectorSectionHeader("Project Build");
                 ImGui::TextUnformatted(m_ProjectStages.c_str());
             }
             if (!m_Output.empty())
             {
-                ImGui::SeparatorText("Latest Script Compilation");
+                DrawInspectorSectionHeader("Latest Script Compilation");
                 ImGuiListClipper clipper;
                 clipper.Begin(static_cast<int>(m_OutputLines.size()), ImGui::GetTextLineHeightWithSpacing());
                 while (clipper.Step())
@@ -398,10 +399,10 @@ namespace Himii
             ImGui::OpenPopup("Filters");
         if (ImGui::BeginPopup("Filters"))
         {
-            ImGui::SeparatorText("Source");
+            DrawInspectorSectionHeader("Source");
             for (auto& [source, visible] : m_Sources)
                 m_Dirty |= ImGui::Checkbox(source.c_str(), &visible);
-            ImGui::SeparatorText("Category");
+            DrawInspectorSectionHeader("Category");
             ImGui::PushID("Category");
             for (auto& [category, visible] : m_Categories)
                 m_Dirty |= ImGui::Checkbox(category.c_str(), &visible);

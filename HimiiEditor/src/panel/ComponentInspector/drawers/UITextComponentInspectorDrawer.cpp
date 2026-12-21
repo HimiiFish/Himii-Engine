@@ -22,10 +22,8 @@ namespace Himii
             drawContext, "UITextComponent", "Text", icon,
             [&]()
             {
-                DrawInspectorSectionHeader("Content");
                 DrawMultilineTextControl("Text", component.TextString, 3);
 
-                DrawInspectorSectionHeader("Appearance");
                 DrawColorControl("Color", component.Color);
                 DrawFloatControl("Font Size", component.FontSize, 1.0f, 0.0f, 0.0f, nullptr, nullptr,
                                  true, 48.0f);
@@ -34,9 +32,6 @@ namespace Himii
                 DrawFloatControl("Kerning", component.Kerning, 0.01f);
                 DrawFloatControl("Line Spacing", component.LineSpacing, 0.01f);
 
-                DrawReadOnlyTextControl(
-                    "Font", component.FontAsset ? "Default Font Assigned" : "None (Default)",
-                    "当前使用引擎默认字体资源；自定义字体选择后续开放。");
                 if (!component.FontAsset)
                 {
                     DrawActionButtonRow("Font", [&]()
@@ -46,7 +41,6 @@ namespace Himii
                     });
                 }
 
-                DrawInspectorSectionHeader("Alignment");
                 {
                     static const char* horizontalAlignmentLabels[] = {"Left", "Center", "Right"};
                     int horizontalAlignmentIndex = static_cast<int>(component.HorizontalAlignment);
@@ -56,7 +50,7 @@ namespace Himii
                         {
                             component.HorizontalAlignment =
                                 static_cast<TextHorizontalAlignment>(selectedIndex);
-                        });
+                        }, true);
                 }
                 {
                     static const char* verticalAlignmentLabels[] = {"Top", "Middle", "Bottom"};
@@ -67,7 +61,7 @@ namespace Himii
                         {
                             component.VerticalAlignment =
                                 static_cast<TextVerticalAlignment>(selectedIndex);
-                        });
+                        }, true);
                 }
             },
             [&]() { drawContext.entity.RemoveComponent<UITextComponent>(); });
@@ -78,7 +72,7 @@ namespace Himii
         UITextComponentInspectorRegistrar()
         {
             ComponentInspectorRegistry::Get().RegisterComponentInspector<UITextComponent>(
-                "UITextComponent", "Text", "Text", 220, &DrawUITextComponentInspectorUI);
+                "UITextComponent", "Text", "Text", 5, &DrawUITextComponentInspectorUI);
         }
     };
 

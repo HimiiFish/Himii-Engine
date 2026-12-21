@@ -6,6 +6,10 @@
 #include "Project/ProjectSerializer.h"
 #include "Module/Script/ScriptCompiler.h"
 
+#include "EngineCore/Utils/PlatformUtils.h"
+#include <algorithm>
+#include <chrono>
+#include <future>
 #include <cctype>
 #include <vector>
 
@@ -13,30 +17,47 @@ namespace Himii
 {
     namespace
     {
+        constexpr bool WindowsHost = HIMII_BUILD_HOST_WINDOWS;
+        constexpr auto RuntimeExecutable = "HimiiRuntime.exe";
+        constexpr auto EngineDirectory = "HimiiEngine";
+        constexpr const char* EngineFiles[] = {"engine.hpck", "ScriptCore.dll", "ScriptCore.runtimeconfig.json"};
+        constexpr auto AssetsDirectory = "assets";
+        constexpr auto ProjectFile = "Game.hproj";
+        constexpr auto RegistryFile = "AssetRegistry.yaml";
+        constexpr auto AssemblyFile = "GameAssembly.dll";
+        constexpr auto ScriptProject = "GameAssembly.csproj";
+        constexpr auto TemporarySuffix = ".himii-build-tmp";
+        constexpr auto BackupSuffix = ".himii-build-bak";
+
         enum class BuildSessionStage
         {
-            Idle = 0,
-            CompilingGameAssembly,
-            ResolvingExportTemplate,
-            WritingTemporaryPackage,
-            CommittingPackage,
-            Finished
+            Preparing, CompilingGameAssembly, WritingTemporaryPackage, CommittingPackage, CleaningTemporaryDirectory, Finished
+        };
+
+        struct PackageInputs
+        {
+            std::filesystem::path TemplateDirectory;
+            std::filesystem::path TemporaryDirectory;
+            std::filesystem::path ExecutableFileName;
+            std::filesystem::path Assembly;
+            std::filesystem::path Assets;
+            std::filesystem::path Registry;
+            std::vector<std::filesystem::path> NativeDependencies;
+            bool IncludeSymbols = false;
         };
 
         struct BuildSessionState
         {
             bool Active = false;
-            BuildSessionStage Stage = BuildSessionStage::Idle;
+            bool OwnsTemporaryDirectory = false;
+            BuildSessionStage Stage = BuildSessionStage::Preparing;
             ProjectBuildPipelineResult Result{};
-            std::filesystem::path OutputExecutablePath;
+            PackageInputs Inputs;
+            std::filesystem::path StartupScene;
             std::filesystem::path OutputDirectory;
-            std::string ExecutableFileName;
-            std::filesystem::path TemplateDirectory;
-            std::filesystem::path TemplateRuntimeExecutable;
-            std::filesystem::path TemplateEngineContentDirectory;
-            std::vector<std::filesystem::path> NativeDependencyDllPaths;
-            std::filesystem::path TemporaryDirectory;
-            std::string StageLabel = "Starting...";
+            std::future<std::string> Work;
+            std::vector<std::string> Log;
+            std::string StageLabel;
             float ProgressNormalized = 0.0f;
         };
 
@@ -57,34 +78,40 @@ namespace Himii
             return {true, {}};
         }
 
-        void ResetSession()
-        {
-            BuildSessionState& session = GetSession();
-            session = BuildSessionState{};
-        }
-
         void FinishSession(const ProjectBuildPipelineResult& result)
         {
             BuildSessionState& session = GetSession();
+            if (session.OwnsTemporaryDirectory && !result.Succeeded)
+            {
+                session.OwnsTemporaryDirectory = false;
+                session.Stage = BuildSessionStage::CleaningTemporaryDirectory;
+                session.StageLabel = "Removing incomplete package...";
+                session.Log.push_back(result.ErrorMessage);
+                session.Log.push_back(session.StageLabel);
+                try
+                {
+                    session.Work = std::async(std::launch::async,
+                        [directory = session.Inputs.TemporaryDirectory, message = result.ErrorMessage]
+                    {
+                        std::error_code error;
+                        std::filesystem::remove_all(directory, error);
+                        if (error)
+                            return message + " Could not remove " + directory.u8string() + ": " + error.message();
+                        return message;
+                    });
+                    return;
+                }
+                catch (const std::exception& exception)
+                {
+                    session.Log.push_back(std::string("Could not start cleanup: ") + exception.what());
+                }
+            }
+            session.Log.push_back(result.Succeeded ? "Build succeeded" : result.ErrorMessage);
             session.Result = result;
             session.Stage = BuildSessionStage::Finished;
             session.Active = false;
             session.ProgressNormalized = result.Succeeded ? 1.0f : session.ProgressNormalized;
             session.StageLabel = result.Succeeded ? "Build succeeded" : "Build failed";
-        }
-
-        void RemoveDirectoryRecursiveIfExists(const std::filesystem::path& directoryPath)
-        {
-            if (!std::filesystem::exists(directoryPath))
-                return;
-
-            std::error_code errorCode;
-            std::filesystem::remove_all(directoryPath, errorCode);
-            if (errorCode)
-            {
-                HIMII_CORE_WARNING("Failed to remove directory {0}: {1}",
-                                   directoryPath.string(), errorCode.message());
-            }
         }
 
         bool CopyFileRequired(const std::filesystem::path& sourcePath,
@@ -169,9 +196,9 @@ namespace Himii
 
         bool IsRecognizedPublishPackage(const std::filesystem::path& directoryPath)
         {
-            return std::filesystem::exists(directoryPath / "Game.hproj")
-                    && std::filesystem::exists(directoryPath / "HimiiEngine" / "engine.hpck")
-                    && std::filesystem::exists(directoryPath / "GameAssembly.dll");
+            return std::filesystem::exists(directoryPath / ProjectFile)
+                    && std::filesystem::exists(directoryPath / EngineDirectory / EngineFiles[0])
+                    && std::filesystem::exists(directoryPath / AssemblyFile);
         }
 
         bool ValidateOutputDirectoryGate(const std::filesystem::path& outputDirectory,
@@ -209,11 +236,12 @@ namespace Himii
 
         bool IsExportTemplateDirectoryValid(const std::filesystem::path& templateDirectory)
         {
-            return std::filesystem::exists(templateDirectory / "HimiiRuntime.exe")
-                    && std::filesystem::exists(templateDirectory / "HimiiEngine" / "engine.hpck")
-                    && std::filesystem::exists(templateDirectory / "HimiiEngine" / "ScriptCore.dll")
-                    && std::filesystem::exists(templateDirectory / "HimiiEngine" /
-                                               "ScriptCore.runtimeconfig.json");
+            if (!std::filesystem::is_regular_file(templateDirectory / RuntimeExecutable))
+                return false;
+            for (const auto& file : EngineFiles)
+                if (!std::filesystem::is_regular_file(templateDirectory / EngineDirectory / file))
+                    return false;
+            return true;
         }
 
         bool ResolveExportTemplateDirectory(std::filesystem::path& outTemplateDirectory,
@@ -318,6 +346,7 @@ namespace Himii
         }
 
         bool WritePublishProjectFile(const std::filesystem::path& destinationProjectFilePath,
+                                     const std::filesystem::path& startupScene,
                                      std::string& errorMessage)
         {
             if (!Project::GetActive())
@@ -327,11 +356,11 @@ namespace Himii
             }
 
             const ProjectConfig originalConfiguration = Project::GetConfig();
-            if (originalConfiguration.StartScene.is_absolute())
+            if (startupScene.is_absolute())
             {
                 errorMessage =
                         "StartScene must be a path relative to assets. Absolute StartScene is not allowed: " +
-                        originalConfiguration.StartScene.string();
+                        startupScene.string();
                 return false;
             }
 
@@ -342,8 +371,9 @@ namespace Himii
                 ~ActiveConfigurationRestorer() { Project::GetConfig() = OriginalConfiguration; }
             } configurationRestorer{originalConfiguration};
 
-            Project::GetConfig().ScriptModulePath = "GameAssembly.dll";
-            Project::GetConfig().AssetDirectory = "assets";
+            Project::GetConfig().StartScene = startupScene;
+            Project::GetConfig().ScriptModulePath = AssemblyFile;
+            Project::GetConfig().AssetDirectory = AssetsDirectory;
 
             ProjectSerializer serializer(Project::GetActive());
             const bool serializeSucceeded =
@@ -362,14 +392,17 @@ namespace Himii
                                     const std::filesystem::path& outputDirectory,
                                     std::string& errorMessage)
         {
-            const std::filesystem::path backupDirectory =
-                    outputDirectory.parent_path() /
-                    (outputDirectory.filename().string() + ".himii-build-bak");
-
-            RemoveDirectoryRecursiveIfExists(backupDirectory);
+            auto backupDirectory = outputDirectory;
+            backupDirectory += BackupSuffix;
+            if (std::filesystem::exists(backupDirectory))
+            {
+                errorMessage = "Backup directory already exists: " + backupDirectory.u8string();
+                return false;
+            }
 
             std::error_code errorCode;
-            if (std::filesystem::exists(outputDirectory))
+            const bool hadPreviousPackage = std::filesystem::exists(outputDirectory);
+            if (hadPreviousPackage)
             {
                 std::filesystem::rename(outputDirectory, backupDirectory, errorCode);
                 if (errorCode)
@@ -386,18 +419,23 @@ namespace Himii
             if (errorCode)
             {
                 std::error_code restoreErrorCode;
-                if (std::filesystem::exists(backupDirectory))
+                if (hadPreviousPackage)
                     std::filesystem::rename(backupDirectory, outputDirectory, restoreErrorCode);
 
                 errorMessage = "Failed to commit build package: " + errorCode.message();
+                if (restoreErrorCode)
+                    errorMessage += " Restore failed: " + restoreErrorCode.message() + " Backup: " + backupDirectory.u8string();
                 return false;
             }
 
-            RemoveDirectoryRecursiveIfExists(backupDirectory);
+            if (hadPreviousPackage)
+                std::filesystem::remove_all(backupDirectory, errorCode);
+            if (errorCode)
+                HIMII_CORE_WARNING("Unable to remove backup: {0}", backupDirectory.u8string());
             return true;
         }
 
-        bool ValidateProjectInputs(std::string& errorMessage)
+        bool ValidateProjectInputs(const std::filesystem::path& startupScene, std::string& errorMessage)
         {
             if (!Project::GetActive())
             {
@@ -406,11 +444,11 @@ namespace Himii
             }
 
             const ProjectConfig& projectConfiguration = Project::GetConfig();
-            if (projectConfiguration.StartScene.is_absolute())
+            if (startupScene.is_absolute())
             {
                 errorMessage =
                         "StartScene must be a path relative to assets. Absolute StartScene is not allowed: " +
-                        projectConfiguration.StartScene.string();
+                        startupScene.string();
                 return false;
             }
 
@@ -419,8 +457,8 @@ namespace Himii
                     projectDirectory / (projectConfiguration.Name + ".hproj");
             const std::filesystem::path assetDirectory = Project::GetAssetDirectory();
             const std::filesystem::path startScenePath =
-                    assetDirectory / projectConfiguration.StartScene;
-            const std::filesystem::path csharpProjectPath = projectDirectory / "GameAssembly.csproj";
+                    assetDirectory / startupScene;
+            const std::filesystem::path csharpProjectPath = projectDirectory / ScriptProject;
 
             if (!std::filesystem::exists(sourceProjectFile))
             {
@@ -434,7 +472,7 @@ namespace Himii
                 return false;
             }
 
-            if (projectConfiguration.StartScene.empty() || !std::filesystem::exists(startScenePath))
+            if (startupScene.empty() || !std::filesystem::is_regular_file(startScenePath))
             {
                 errorMessage =
                         "StartScene file missing: " + startScenePath.string() +
@@ -442,14 +480,14 @@ namespace Himii
                 return false;
             }
 
-            if (!std::filesystem::exists(csharpProjectPath))
+            if (!std::filesystem::is_regular_file(csharpProjectPath))
             {
                 errorMessage = "GameAssembly.csproj not found: " + csharpProjectPath.string();
                 return false;
             }
 
             const std::filesystem::path sourceAssetRegistryPath = Project::GetAssetRegistryPath();
-            if (!std::filesystem::exists(sourceAssetRegistryPath))
+            if (!std::filesystem::is_regular_file(sourceAssetRegistryPath))
             {
                 errorMessage =
                         "AssetRegistry.yaml missing: " + sourceAssetRegistryPath.string() +
@@ -460,284 +498,253 @@ namespace Himii
             return true;
         }
 
-        bool StartReleaseCompile(std::string& errorMessage)
+        bool WriteTemporaryPackageContents(const PackageInputs& inputs, std::string& errorMessage)
         {
-            const std::filesystem::path csharpProjectPath =
-                    Project::GetProjectDirectory() / "GameAssembly.csproj";
-
-            if (ScriptCompiler::IsCompiling())
-            {
-                errorMessage = "Cannot start Build Pipeline while a script compile is already in progress.";
+            const auto& directory = inputs.TemporaryDirectory;
+            if (!CopyFileRequired(inputs.TemplateDirectory / RuntimeExecutable,
+                                  directory / inputs.ExecutableFileName, errorMessage))
                 return false;
-            }
+            for (const auto& dependency : inputs.NativeDependencies)
+                if (!CopyFileRequired(dependency, directory / dependency.filename(), errorMessage))
+                    return false;
 
-            HIMII_CORE_INFO("Build Pipeline: compiling GameAssembly (Release)...");
-            if (!ScriptCompiler::RequestBuild(csharpProjectPath, nullptr, "Release"))
-            {
-                errorMessage = "Failed to start Release GameAssembly compile.";
-                return false;
-            }
+            for (const auto& file : EngineFiles)
+                if (!CopyFileRequired(inputs.TemplateDirectory / EngineDirectory / file,
+                                      directory / EngineDirectory / file, errorMessage))
+                    return false;
 
-            return true;
-        }
-
-        bool WriteTemporaryPackageContents(BuildSessionState& session, std::string& errorMessage)
-        {
-            const std::filesystem::path temporaryDirectory = session.TemporaryDirectory;
-            const std::filesystem::path temporaryEngineContentDirectory =
-                    temporaryDirectory / "HimiiEngine";
-            const std::filesystem::path releaseGameAssemblyPath =
-                    Project::GetProjectDirectory() / "bin" / "Release" / "GameAssembly.dll";
-            const std::filesystem::path assetDirectory = Project::GetAssetDirectory();
-            const std::filesystem::path sourceAssetRegistryPath = Project::GetAssetRegistryPath();
-
-            if (!CopyFileRequired(session.TemplateRuntimeExecutable,
-                                  temporaryDirectory / session.ExecutableFileName, errorMessage))
+            if (!CopyFileRequired(inputs.Assembly, directory / AssemblyFile, errorMessage)
+                || !CopyFileRequired(inputs.Registry, directory / RegistryFile, errorMessage))
                 return false;
 
-            for (const auto& dependencyDllPath : session.NativeDependencyDllPaths)
+            if (inputs.IncludeSymbols)
             {
-                if (!CopyFileRequired(dependencyDllPath,
-                                      temporaryDirectory / dependencyDllPath.filename(), errorMessage))
+                auto symbols = inputs.Assembly;
+                symbols.replace_extension(".pdb");
+                if (std::filesystem::exists(symbols)
+                    && !CopyFileRequired(symbols, directory / symbols.filename(), errorMessage))
                     return false;
             }
-
-            if (!CopyFileRequired(session.TemplateEngineContentDirectory / "engine.hpck",
-                                  temporaryEngineContentDirectory / "engine.hpck", errorMessage))
-                return false;
-
-            if (!CopyFileRequired(session.TemplateEngineContentDirectory / "ScriptCore.dll",
-                                  temporaryEngineContentDirectory / "ScriptCore.dll", errorMessage))
-                return false;
-
-            if (!CopyFileRequired(session.TemplateEngineContentDirectory / "ScriptCore.runtimeconfig.json",
-                                  temporaryEngineContentDirectory / "ScriptCore.runtimeconfig.json",
-                                  errorMessage))
-                return false;
-
-            if (!CopyDirectoryRecursiveRequired(assetDirectory, temporaryDirectory / "assets",
-                                                errorMessage))
-                return false;
-
-            if (!CopyFileRequired(sourceAssetRegistryPath, temporaryDirectory / "AssetRegistry.yaml",
-                                  errorMessage))
-                return false;
-
-            if (!CopyFileRequired(releaseGameAssemblyPath, temporaryDirectory / "GameAssembly.dll",
-                                  errorMessage))
-                return false;
-
-            if (!WritePublishProjectFile(temporaryDirectory / "Game.hproj", errorMessage))
-                return false;
-
-            return true;
+            return CopyDirectoryRecursiveRequired(inputs.Assets, directory / AssetsDirectory, errorMessage);
         }
-    }
 
-    ProjectBuildPipelineResult ProjectBuildPipeline::BeginSession(
-            const std::filesystem::path& outputExecutablePath)
-    {
-        if (GetSession().Active)
-            return MakeFailure("A Build Pipeline session is already in progress.");
-
-        ResetSession();
-
-        std::string errorMessage;
-        if (!ValidateProjectInputs(errorMessage))
-            return MakeFailure(errorMessage);
-
-        if (outputExecutablePath.empty())
-            return MakeFailure("Output executable path is empty.");
-
-        const std::filesystem::path outputDirectory = outputExecutablePath.parent_path();
-        if (outputDirectory.empty())
-            return MakeFailure("Output directory could not be resolved from: " +
-                               outputExecutablePath.string());
-
-        const std::string executableFileName = outputExecutablePath.filename().string();
-        if (executableFileName.empty())
-            return MakeFailure("Output executable file name is empty.");
-
-        if (!ValidateOutputDirectoryGate(outputDirectory, errorMessage))
-            return MakeFailure(errorMessage);
-
-        if (!StartReleaseCompile(errorMessage))
-            return MakeFailure(errorMessage);
-
-        BuildSessionState& session = GetSession();
-        session.Active = true;
-        session.Stage = BuildSessionStage::CompilingGameAssembly;
-        session.OutputExecutablePath = outputExecutablePath;
-        session.OutputDirectory = outputDirectory;
-        session.ExecutableFileName = executableFileName;
-        session.StageLabel = "Compiling Release GameAssembly...";
-        session.ProgressNormalized = 0.1f;
-        session.Result = {};
-
-        HIMII_CORE_INFO("Build Pipeline starting. Output: {0}", outputDirectory.string());
-        return MakeSuccess();
-    }
-
-    bool ProjectBuildPipeline::UpdateSession(ProjectBuildPipelineProgress& outProgress)
-    {
-        BuildSessionState& session = GetSession();
-        if (!session.Active)
+        void SetStage(BuildSessionStage stage, const std::string& label, float progress)
         {
-            outProgress.StageLabel = session.StageLabel;
-            outProgress.ProgressNormalized = session.ProgressNormalized;
+            auto& session = GetSession();
+            session.Stage = stage;
+            session.StageLabel = label;
+            session.ProgressNormalized = progress;
+            session.Log.push_back(label);
+            HIMII_CORE_INFO("Build: {0}", label);
+        }
+
+        bool ContainsPath(const std::filesystem::path& parent, const std::filesystem::path& child)
+        {
+            auto current = child;
+            while (!current.empty())
+            {
+                if (current == parent || (std::filesystem::exists(current)
+                    && std::filesystem::exists(parent) && std::filesystem::equivalent(current, parent)))
+                    return true;
+                if (current == current.root_path())
+                    break;
+                current = current.parent_path();
+            }
             return false;
         }
 
-        outProgress.StageLabel = session.StageLabel;
-        outProgress.ProgressNormalized = session.ProgressNormalized;
-
-        std::string errorMessage;
-
-        switch (session.Stage)
+        ProjectBuildPipelineResult PrepareBuild(const BuildProfile& profile)
         {
-            case BuildSessionStage::CompilingGameAssembly:
+            auto& session = GetSession();
+            auto& inputs = session.Inputs;
+            SetStage(BuildSessionStage::Preparing, "Checking project and export template...", 0.05f);
+            const auto reason = profile.UnavailableReason();
+            if (!reason.empty())
+                return MakeFailure(reason);
+            if (!Project::GetActive())
+                return MakeFailure("Open a project before building.");
+            const auto& product = profile.ProductName;
+            if (product.empty() || product.find_first_of("<>:\"/\\|?*") != std::string::npos
+                || product.back() == '.' || product.back() == ' '
+                || std::any_of(product.begin(), product.end(), [](unsigned char value) { return value < 32; }))
+                return MakeFailure("Enter a valid Windows executable name without the extension.");
+            auto stem = product.substr(0, product.find('.'));
+            for (auto& character : stem)
+                character = static_cast<char>(std::toupper(static_cast<unsigned char>(character)));
+            if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL"
+                || (stem.size() == 4 && (stem.substr(0, 3) == "COM" || stem.substr(0, 3) == "LPT")
+                    && std::isdigit(static_cast<unsigned char>(stem.back()))))
+                return MakeFailure("This product name is reserved by Windows.");
+
+            std::string error;
+            session.StartupScene = profile.ResolveStartupScene();
+            if (AssetManager::GetAssetTypeFromExtension(session.StartupScene.extension().u8string()) != AssetType::Scene)
+                return MakeFailure("Choose a valid startup scene.");
+            if (!ValidateProjectInputs(session.StartupScene, error))
+                return MakeFailure(error);
+            inputs.Assets = std::filesystem::canonical(Project::GetAssetDirectory());
+            inputs.Registry = Project::GetAssetRegistryPath();
+            if (!ContainsPath(inputs.Assets, std::filesystem::canonical(inputs.Assets / session.StartupScene)))
+                return MakeFailure("Startup scene must be inside the project assets directory.");
+            const auto output = profile.ResolveOutputDirectory();
+            if (output.empty() || std::filesystem::is_symlink(output))
+                return MakeFailure("Choose an output directory that is not a symbolic link.");
+            session.OutputDirectory = std::filesystem::weakly_canonical(output);
+            const auto& directory = session.OutputDirectory;
+            if (directory == directory.root_path() || ContainsPath(inputs.Assets, directory)
+                || ContainsPath(directory, inputs.Assets) || ContainsPath(directory, Project::GetProjectDirectory())
+                || ContainsPath(directory, Application::Get().GetExecutableDir()))
+                return MakeFailure("Choose an output directory separate from the project assets and editor.");
+            if (!ValidateOutputDirectoryGate(directory, error)
+                || !ResolveExportTemplateDirectory(inputs.TemplateDirectory, error)
+                || !CollectNativeDependencyDllPaths(inputs.TemplateDirectory, inputs.NativeDependencies, error))
+                return MakeFailure(error);
+            if (ContainsPath(directory, inputs.TemplateDirectory) || ContainsPath(inputs.TemplateDirectory, directory))
+                return MakeFailure("Choose an output directory separate from the Runtime template.");
+            if (PlatformProcess::FindProgram("dotnet").empty())
+                return MakeFailure("Install the .NET SDK and make dotnet available on PATH.");
+            if (ScriptCompiler::IsCompiling())
+                return MakeFailure("Wait for the current script compilation to finish.");
+
+            inputs.ExecutableFileName = std::filesystem::u8path(product + ".exe");
+            inputs.TemporaryDirectory = directory;
+            inputs.TemporaryDirectory += TemporarySuffix;
+            auto backup = directory;
+            backup += BackupSuffix;
+            if (std::filesystem::exists(inputs.TemporaryDirectory) || std::filesystem::exists(backup))
+                return MakeFailure("A temporary or backup directory already exists. Inspect it before rebuilding: "
+                    + inputs.TemporaryDirectory.u8string() + " / " + backup.u8string());
+            inputs.IncludeSymbols = profile.Configuration == BuildConfiguration::Development;
+            const std::string configuration = inputs.IncludeSymbols ? "Debug" : "Release";
+            inputs.Assembly = Project::GetProjectDirectory() / "bin" / configuration / AssemblyFile;
+            session.Log.push_back("Template: " + inputs.TemplateDirectory.u8string());
+            session.Log.push_back("Output: " + directory.u8string());
+            if (!ScriptCompiler::RequestBuild(Project::GetProjectDirectory() / ScriptProject, nullptr, configuration))
+                return MakeFailure("Could not start GameAssembly compilation.");
+            SetStage(BuildSessionStage::CompilingGameAssembly, "Compiling " + configuration + " GameAssembly...", 0.2f);
+            session.Active = true;
+            return MakeSuccess();
+        }
+
+        void AdvanceBuild()
+        {
+            auto& session = GetSession();
+            auto& inputs = session.Inputs;
+            std::string error;
+            if (session.Stage == BuildSessionStage::CompilingGameAssembly)
             {
                 ScriptCompiler::Update();
-                session.StageLabel = "Compiling Release GameAssembly...";
-                session.ProgressNormalized = 0.35f;
-                outProgress = {session.StageLabel, session.ProgressNormalized};
-
                 if (ScriptCompiler::IsCompiling())
-                    return true;
-
-                if (ScriptCompiler::GetLastExitCode() != 0)
+                    return;
+                session.Log.push_back(ScriptCompiler::GetLastLog());
+                if (ScriptCompiler::GetLastExitCode() != 0 || !std::filesystem::is_regular_file(inputs.Assembly))
+                    return FinishSession(MakeFailure("Compilation failed or assembly missing: " + inputs.Assembly.u8string()));
+                SetStage(BuildSessionStage::WritingTemporaryPackage, "Preparing publish project...", 0.45f);
+                std::filesystem::create_directories(inputs.TemporaryDirectory.parent_path());
+                if (!std::filesystem::create_directory(inputs.TemporaryDirectory))
+                    return FinishSession(MakeFailure("Temporary directory already exists."));
+                session.OwnsTemporaryDirectory = true;
+                if (!WritePublishProjectFile(inputs.TemporaryDirectory / ProjectFile, session.StartupScene, error))
+                    return FinishSession(MakeFailure(error));
+                SetStage(BuildSessionStage::WritingTemporaryPackage, "Copying Runtime, scripts and assets...", 0.6f);
+                session.Work = std::async(std::launch::async, [inputs]
                 {
-                    errorMessage = "Release GameAssembly compilation failed. See Console > Build Output.";
-                    FinishSession(MakeFailure(errorMessage));
-                    outProgress = {session.StageLabel, session.ProgressNormalized};
-                    return false;
-                }
-
-                const std::filesystem::path releaseGameAssemblyPath =
-                        Project::GetProjectDirectory() / "bin" / "Release" / "GameAssembly.dll";
-                if (!std::filesystem::exists(releaseGameAssemblyPath))
-                {
-                    FinishSession(MakeFailure(
-                            "Release GameAssembly.dll not found after compile: " +
-                            releaseGameAssemblyPath.string()));
-                    outProgress = {session.StageLabel, session.ProgressNormalized};
-                    return false;
-                }
-
-                HIMII_CORE_INFO("Build Pipeline: Release GameAssembly compile succeeded.");
-                session.Stage = BuildSessionStage::ResolvingExportTemplate;
-                session.StageLabel = "Resolving Export Templates...";
-                session.ProgressNormalized = 0.55f;
-                outProgress = {session.StageLabel, session.ProgressNormalized};
-                return true;
+                    std::string failure;
+                    if (!WriteTemporaryPackageContents(inputs, failure))
+                        return failure;
+                    return std::string{};
+                });
+                return;
             }
 
-            case BuildSessionStage::ResolvingExportTemplate:
+            if (session.Work.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                return;
+            error = session.Work.get();
+            if (session.Stage == BuildSessionStage::CleaningTemporaryDirectory)
+                return FinishSession({false, error});
+            if (!error.empty())
+                return FinishSession(MakeFailure(error));
+            if (session.Stage == BuildSessionStage::WritingTemporaryPackage)
             {
-                if (!ResolveExportTemplateDirectory(session.TemplateDirectory, errorMessage))
+                SetStage(BuildSessionStage::CommittingPackage, "Publishing output...", 0.9f);
+                session.Work = std::async(std::launch::async, [temporary = inputs.TemporaryDirectory,
+                                                              output = session.OutputDirectory]
                 {
-                    FinishSession(MakeFailure(errorMessage));
-                    outProgress = {session.StageLabel, session.ProgressNormalized};
-                    return false;
-                }
-
-                session.TemplateRuntimeExecutable = session.TemplateDirectory / "HimiiRuntime.exe";
-                session.TemplateEngineContentDirectory = session.TemplateDirectory / "HimiiEngine";
-
-                if (!CollectNativeDependencyDllPaths(session.TemplateDirectory,
-                                                     session.NativeDependencyDllPaths, errorMessage))
-                {
-                    FinishSession(MakeFailure(errorMessage));
-                    outProgress = {session.StageLabel, session.ProgressNormalized};
-                    return false;
-                }
-
-                session.TemporaryDirectory =
-                        session.OutputDirectory.parent_path() /
-                        (session.OutputDirectory.filename().string() + ".himii-build-tmp");
-                const std::filesystem::path temporaryBackupDirectory =
-                        session.OutputDirectory.parent_path() /
-                        (session.OutputDirectory.filename().string() + ".himii-build-bak");
-
-                RemoveDirectoryRecursiveIfExists(session.TemporaryDirectory);
-                RemoveDirectoryRecursiveIfExists(temporaryBackupDirectory);
-
-                {
-                    std::error_code errorCode;
-                    std::filesystem::create_directories(session.TemporaryDirectory, errorCode);
-                    if (errorCode)
-                    {
-                        FinishSession(MakeFailure(
-                                "Failed to create temporary build directory: " +
-                                session.TemporaryDirectory.string() + " (" + errorCode.message() + ")"));
-                        outProgress = {session.StageLabel, session.ProgressNormalized};
-                        return false;
-                    }
-                }
-
-                session.Stage = BuildSessionStage::WritingTemporaryPackage;
-                session.StageLabel = "Writing package files...";
-                session.ProgressNormalized = 0.7f;
-                outProgress = {session.StageLabel, session.ProgressNormalized};
-                return true;
+                    std::string failure;
+                    if (!ValidateOutputDirectoryGate(output, failure)
+                        || !CommitTemporaryPackage(temporary, output, failure))
+                        return failure;
+                    return std::string{};
+                });
+                return;
             }
-
-            case BuildSessionStage::WritingTemporaryPackage:
-            {
-                if (!WriteTemporaryPackageContents(session, errorMessage))
-                {
-                    RemoveDirectoryRecursiveIfExists(session.TemporaryDirectory);
-                    FinishSession(MakeFailure(errorMessage));
-                    outProgress = {session.StageLabel, session.ProgressNormalized};
-                    return false;
-                }
-
-                session.Stage = BuildSessionStage::CommittingPackage;
-                session.StageLabel = "Committing package...";
-                session.ProgressNormalized = 0.9f;
-                outProgress = {session.StageLabel, session.ProgressNormalized};
-                return true;
-            }
-
-            case BuildSessionStage::CommittingPackage:
-            {
-                if (!CommitTemporaryPackage(session.TemporaryDirectory, session.OutputDirectory,
-                                            errorMessage))
-                {
-                    RemoveDirectoryRecursiveIfExists(session.TemporaryDirectory);
-                    FinishSession(MakeFailure(errorMessage));
-                    outProgress = {session.StageLabel, session.ProgressNormalized};
-                    return false;
-                }
-
-                HIMII_CORE_INFO("Build Pipeline succeeded. Package ready at: {0}",
-                                session.OutputDirectory.string());
-                FinishSession(MakeSuccess());
-                outProgress = {session.StageLabel, session.ProgressNormalized};
-                return false;
-            }
-
-            case BuildSessionStage::Idle:
-            case BuildSessionStage::Finished:
-            default:
-                session.Active = false;
-                outProgress = {session.StageLabel, session.ProgressNormalized};
-                return false;
+            session.OwnsTemporaryDirectory = false;
+            FinishSession(MakeSuccess());
         }
     }
 
-    bool ProjectBuildPipeline::IsSessionActive()
+    std::filesystem::path BuildProfile::ResolveOutputDirectory() const
     {
-        return GetSession().Active;
+        if (OutputDirectory.empty())
+            return {};
+        auto directory = (Project::GetProjectDirectory() / std::filesystem::u8path(OutputDirectory)).lexically_normal();
+        if (!directory.has_filename() && directory != directory.root_path())
+            directory = directory.parent_path();
+        return directory;
     }
 
-    ProjectBuildPipelineResult ProjectBuildPipeline::GetSessionResult()
+    std::filesystem::path BuildProfile::ResolveStartupScene() const
     {
-        return GetSession().Result;
+        return StartupScene.empty() ? Project::GetConfig().StartScene : std::filesystem::u8path(StartupScene);
     }
 
-    std::filesystem::path ProjectBuildPipeline::GetSessionOutputDirectory()
+    std::string BuildProfile::UnavailableReason() const
     {
-        return GetSession().OutputDirectory;
+        if (Target == BuildTarget::Linux)
+            return "Linux export is not available yet.";
+        return WindowsHost ? "" : "Windows export currently requires a Windows host.";
     }
+
+    ProjectBuildPipelineResult ProjectBuildPipeline::BeginSession(const BuildProfile& profile)
+    {
+        if (IsSessionActive())
+            return MakeFailure("A build is already running.");
+        GetSession() = BuildSessionState{};
+        try
+        {
+            auto result = PrepareBuild(profile);
+            if (!result.Succeeded)
+                FinishSession(result);
+        }
+        catch (const std::exception& exception)
+        {
+            FinishSession(MakeFailure(exception.what()));
+        }
+        return IsSessionActive() ? MakeSuccess() : GetSessionResult();
+    }
+
+    bool ProjectBuildPipeline::UpdateSession(ProjectBuildPipelineProgress& progress)
+    {
+        auto& session = GetSession();
+        try
+        {
+            if (session.Active)
+                AdvanceBuild();
+        }
+        catch (const std::exception& exception)
+        {
+            FinishSession(MakeFailure(exception.what()));
+        }
+        progress = {session.StageLabel, session.ProgressNormalized};
+        return session.Active;
+    }
+
+    bool ProjectBuildPipeline::IsSessionActive() { return GetSession().Active; }
+    ProjectBuildPipelineResult ProjectBuildPipeline::GetSessionResult() { return GetSession().Result; }
+    std::filesystem::path ProjectBuildPipeline::GetSessionOutputDirectory() { return GetSession().OutputDirectory; }
+    std::filesystem::path ProjectBuildPipeline::GetSessionExecutable()
+    {
+        return GetSession().OutputDirectory / GetSession().Inputs.ExecutableFileName;
+    }
+    const std::vector<std::string>& ProjectBuildPipeline::GetSessionLog() { return GetSession().Log; }
 }

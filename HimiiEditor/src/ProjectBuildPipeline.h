@@ -2,9 +2,28 @@
 
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace Himii
 {
+    enum class BuildTarget { Windows, Linux };
+    enum class BuildConfiguration { Development, Release };
+
+    /// 启动场景相对于资产目录，留空时使用项目设置。输出目录相对于项目目录或为绝对路径。
+    struct BuildProfile
+    {
+        std::string Name;
+        std::string ProductName;
+        BuildTarget Target = BuildTarget::Windows;
+        BuildConfiguration Configuration = BuildConfiguration::Release;
+        std::string StartupScene;
+        std::string OutputDirectory;
+
+        std::filesystem::path ResolveOutputDirectory() const;
+        std::filesystem::path ResolveStartupScene() const;
+        std::string UnavailableReason() const;
+    };
+
     struct ProjectBuildPipelineResult
     {
         bool Succeeded = false;
@@ -17,20 +36,17 @@ namespace Himii
         float ProgressNormalized = 0.0f;
     };
 
-    /// 编辑器侧完整发布管线：Export Template / 源码树回退、目录门禁、Release GameAssembly、
-    /// 原子写出与 Runtime Release 布局一致的可运行目录（含 AssetRegistry.yaml）。
-    /// 通过 BeginSession + UpdateSession 按帧推进，避免 UI 线程 busy-wait。
+    /// 主线程启动并逐帧推进一个构建任务。后台任务只访问启动时确定的文件路径。
     class ProjectBuildPipeline
     {
     public:
-        /// 校验路径与输出目录门禁，并启动 Release 脚本编译。失败时不进入会话。
-        static ProjectBuildPipelineResult BeginSession(const std::filesystem::path& outputExecutablePath);
-
-        /// 每帧推进；返回 true 表示仍在进行。结束后可用 GetSessionResult。
-        static bool UpdateSession(ProjectBuildPipelineProgress& outProgress);
-
+        static ProjectBuildPipelineResult BeginSession(const BuildProfile& profile);
+        /// 返回 true 表示仍有工作，结束后结果和日志保留到下一次构建。
+        static bool UpdateSession(ProjectBuildPipelineProgress& progress);
         static bool IsSessionActive();
         static ProjectBuildPipelineResult GetSessionResult();
         static std::filesystem::path GetSessionOutputDirectory();
+        static std::filesystem::path GetSessionExecutable();
+        static const std::vector<std::string>& GetSessionLog();
     };
 }

@@ -1,5 +1,6 @@
 #include "TextureInspectorPanel.h"
 #include "InspectorControls.h"
+#include "EditorLayoutDefaults.h"
 
 #include "Resource/AssetManager.h"
 #include "Resource/Sprite.h"
@@ -197,7 +198,8 @@ namespace Himii
             return;
 
         ImGui::SetNextWindowSize(ImVec2(960.0f, 600.0f), ImGuiCond_FirstUseEver);
-        ImGui::Begin("Texture Inspector", &isOpen);
+        EditorLayoutDefaults::ConstrainSplitEditor();
+        ImGui::Begin("Texture Inspector", &isOpen, ImGuiWindowFlags_HorizontalScrollbar);
 
         if (m_TextureHandle == 0)
         {
@@ -207,12 +209,8 @@ namespace Himii
             return;
         }
 
-        if (ImGui::BeginTable("##TextureInspectorSplit", 2,
-                              ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV
-                                  | ImGuiTableFlags_SizingFixedFit))
+        if (EditorLayoutDefaults::BeginInspectorSplit("##TextureInspectorSplit", LeftPanelWidth))
         {
-            ImGui::TableSetupColumn("Inspector", ImGuiTableColumnFlags_WidthFixed, LeftPanelWidth);
-            ImGui::TableSetupColumn("Preview", ImGuiTableColumnFlags_WidthStretch);
 
             ImGui::TableNextColumn();
             {
@@ -220,7 +218,9 @@ namespace Himii
                 if (ImGui::BeginChild("##TextureInspectorLeft", leftPanelSize, false,
                                       ImGuiWindowFlags_AlwaysVerticalScrollbar))
                 {
+                    BeginInspectorPropertiesStyle();
                     DrawLeftInspectorPanel();
+                    EndInspectorPropertiesStyle();
                 }
                 ImGui::EndChild();
             }

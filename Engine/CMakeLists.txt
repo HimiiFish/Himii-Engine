@@ -31,6 +31,16 @@ set(OpenGL_GL_PREFERENCE GLVND)
 # 源文件为src目录下的所有.cpp文件
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "src/*.cpp")
 
+# 打包工具仅链接归档读写代码，避免引入渲染和脚本依赖。
+set(PACK_FILE_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Resource/PackFileFormat.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Resource/PackFileReader.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Resource/PackFileWriter.cpp")
+list(REMOVE_ITEM SOURCES ${PACK_FILE_SOURCES})
+add_library(HimiiPackFile STATIC ${PACK_FILE_SOURCES})
+target_include_directories(HimiiPackFile PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+himii_set_output_dirs(HimiiPackFile)
+
 # 头文件为src目录下的所有.h文件
 file(GLOB_RECURSE HEADERS "src/*.h")
 
@@ -119,7 +129,7 @@ endif()
 
 target_include_directories(Engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src ${IMGUI_DIR} ${IMGUI_DIR}/backends ${IMGUIZMO_DIR} ${MSDF_DIR} ${MSDF_DIR}/msdfgen ${MSDF_DIR}/msdf-atlas-gen ${CMAKE_CURRENT_BINARY_DIR}/msdf_build/msdfgen/include ${MINIAUDIO_DIR} ${UFBX_DIR} ${CGLTF_DIR})
 
-target_link_libraries(Engine PUBLIC OpenGL::GL glad::glad spdlog::spdlog glfw yaml-cpp::yaml-cpp Vulkan::Vulkan unofficial::shaderc::shaderc spirv-cross-core spirv-cross-glsl SPIRV-Tools-static box2d::box2d unofficial::nethost::nethost nfd Freetype::Freetype msdf-atlas-gen msdfgen-ext msdfgen-core)
+target_link_libraries(Engine PUBLIC HimiiPackFile OpenGL::GL glad::glad spdlog::spdlog glfw yaml-cpp::yaml-cpp Vulkan::Vulkan unofficial::shaderc::shaderc spirv-cross-core spirv-cross-glsl SPIRV-Tools-static box2d::box2d unofficial::nethost::nethost nfd Freetype::Freetype msdf-atlas-gen msdfgen-ext msdfgen-core)
 
 target_compile_definitions(Engine PUBLIC GLM_ENABLE_EXPERIMENTAL)
 

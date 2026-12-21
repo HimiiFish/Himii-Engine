@@ -1,5 +1,6 @@
 #include "AnimationEditorPanel.h"
 #include "InspectorControls.h"
+#include "EditorLayoutDefaults.h"
 
 #include "Resource/AssetSerializer.h"
 #include "Resource/Sprite.h"
@@ -28,7 +29,8 @@ namespace Himii
             return;
 
         ImGui::SetNextWindowSize(ImVec2(960.0f, 600.0f), ImGuiCond_FirstUseEver);
-        if (!ImGui::Begin("Animation Editor", &isOpen, ImGuiWindowFlags_MenuBar))
+        EditorLayoutDefaults::ConstrainSplitEditor();
+        if (!ImGui::Begin("Animation Editor", &isOpen, ImGuiWindowFlags_MenuBar | ImGuiWindowFlags_HorizontalScrollbar))
         {
             ImGui::End();
             return;
@@ -43,12 +45,8 @@ namespace Himii
             return;
         }
 
-        if (ImGui::BeginTable("##AnimationEditorSplit", 2,
-                              ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV
-                                  | ImGuiTableFlags_SizingFixedFit))
+        if (EditorLayoutDefaults::BeginInspectorSplit("##AnimationEditorSplit", LeftPanelWidth))
         {
-            ImGui::TableSetupColumn("Inspector", ImGuiTableColumnFlags_WidthFixed, LeftPanelWidth);
-            ImGui::TableSetupColumn("Preview", ImGuiTableColumnFlags_WidthStretch);
 
             ImGui::TableNextColumn();
             {
@@ -56,7 +54,9 @@ namespace Himii
                 if (ImGui::BeginChild("##AnimationEditorLeft", leftPanelSize, false,
                                       ImGuiWindowFlags_AlwaysVerticalScrollbar))
                 {
+                    BeginInspectorPropertiesStyle();
                     DrawLeftPanel();
+                    EndInspectorPropertiesStyle();
                 }
                 ImGui::EndChild();
             }
@@ -130,8 +130,8 @@ namespace Himii
         UI_AtlasSource();
         UI_FrameListSource();
 
-        DrawInspectorSectionHeader("Save", "Ctrl+S 会保存工程并写入 .anim 资产。");
-        if (DrawTableFillButton("Save Animation", "序列化并重新导入 AssetManager。"))
+        ImGui::Spacing();
+        if (DrawTableFillButton("Save Animation", "Save animation (Ctrl+S)"))
             SaveAnimation();
     }
 

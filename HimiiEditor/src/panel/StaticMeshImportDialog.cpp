@@ -61,21 +61,16 @@ namespace Himii
         if (ImGui::BeginPopupModal("Import Static Mesh", &dialogState.Open,
                                    ImGuiWindowFlags_AlwaysAutoResize))
         {
-            ImGui::TextUnformatted(dialogState.IsReimport ? "Reimport static mesh with settings:"
-                                                          : "Import static mesh with settings:");
-
+            BeginInspectorPropertiesStyle();
+            ImGui::Dummy({ImGui::GetFontSize() * 24.0f, 0.0f});
             DrawFloatControl("Uniform Scale", dialogState.Settings.UniformScale, 0.01f, 0.001f, 1000.0f,
                              nullptr, nullptr, true, 1.0f);
+            DrawCheckboxControl("Materials & Textures", dialogState.Settings.ImportMaterialsAndTextures, true);
+            DrawCheckboxControl("Combine Meshes", dialogState.Settings.CombineMeshes, true);
+            EndInspectorPropertiesStyle();
+            ImGui::Spacing();
 
-            bool importMaterials = dialogState.Settings.ImportMaterialsAndTextures;
-            if (ImGui::Checkbox("Import Materials & Textures", &importMaterials))
-                dialogState.Settings.ImportMaterialsAndTextures = importMaterials;
-
-            bool combineMeshes = dialogState.Settings.CombineMeshes;
-            if (ImGui::Checkbox("Combine Meshes", &combineMeshes))
-                dialogState.Settings.CombineMeshes = combineMeshes;
-
-            if (ImGui::Button("Import", ImVec2(120.0f, 0.0f)))
+            if (ImGui::Button(dialogState.IsReimport ? "Reimport" : "Import", ImVec2(120.0f, 0.0f)))
             {
                 const bool needsMaterialChoice =
                         dialogState.IsReimport

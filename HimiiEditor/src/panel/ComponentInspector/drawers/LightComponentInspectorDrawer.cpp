@@ -30,6 +30,7 @@ namespace Himii
                                         newIndex == 1 ? LightType::Point : LightType::Directional;
                             },
                             true, 0);
+                    DrawInspectorTooltipIfHovered("Lighting uses the first enabled directional light and up to eight enabled point lights.");
 
                     DrawColorControl("Color", component.Color, glm::vec4(1.0f));
                     DrawFloatControl("Intensity", component.Intensity, 0.05f, 0.0f, 0.0f, nullptr, nullptr, true,
@@ -41,9 +42,7 @@ namespace Himii
                     {
                         DrawFloatControl("Range", component.Range, 0.1f, 0.01f, 0.0f, nullptr, nullptr, true,
                                          10.0f);
-                        DrawReadOnlyTextControl(
-                                "Selection Rule", "Up to 8 enabled Point lights",
-                                "Lit accumulates up to eight enabled Point lights in entity order. Range is in world units and ignores Transform scale.");
+                        DrawInspectorTooltipIfHovered("Range uses world units and ignores Transform scale.");
                     }
                     else
                     {
@@ -67,9 +66,7 @@ namespace Himii
                                 },
                                 true, static_cast<int>(Himii::ShadowMapResolution::Pixels2048));
 
-                        DrawReadOnlyTextControl(
-                                "Selection Rule", "First enabled Directional wins",
-                                "Lit uses the first enabled Directional light. Shadows run when that light also has Cast Shadows enabled, covering the view out to Shadow Distance. Shadow Map Resolution is the atlas edge length. Direction comes from Transform forward (-Z).");
+                        DrawInspectorTooltipIfHovered("Resolution sets the shadow atlas edge length in pixels.");
                     }
                 },
                 [&]() { drawContext.entity.RemoveComponent<LightComponent>(); });

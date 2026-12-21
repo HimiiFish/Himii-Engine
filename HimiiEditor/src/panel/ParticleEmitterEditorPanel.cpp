@@ -152,18 +152,16 @@ namespace Himii
         DrawReadOnlyTextControl("Asset", emitterAssetDisplayName.c_str(),
                                 "当前编辑的粒子发射器资产文件名。");
 
-        DrawInspectorSectionHeader("Spawn Position (Template)",
-                                   "Runtime emission uses the entity world position.");
+        DrawInspectorSectionHeader("Emission");
         DrawVec3Control("Position", particleProperties.position, 0.0f);
-
-        DrawInspectorSectionHeader("Initial Velocity");
+        DrawInspectorTooltipIfHovered("Runtime emission uses the entity world position.");
         DrawVec3Control("Velocity", particleProperties.velocity, 0.0f);
         DrawVec3Control("Velocity Variation", particleProperties.velocityVariation, 0.0f);
-
-        DrawInspectorSectionHeader("Lifetime");
         DrawFloatControl("Lifetime", particleProperties.lifetime, 0.05f, 0.01f, 10.0f);
+        DrawFloatControl("Emission Rate", m_Asset->EmissionRate, 1.0f, 0.0f, 500.0f);
+        DrawCheckboxControl("Looping", m_Asset->Looping);
 
-        DrawInspectorSectionHeader("Shape");
+        DrawInspectorSectionHeader("Appearance");
         {
             const char* shapeLabels[] = {"Quad", "Circle"};
             int shapeIndex = static_cast<int>(particleProperties.shape);
@@ -211,15 +209,11 @@ namespace Himii
                 });
         }
 
-        DrawInspectorSectionHeader("Appearance");
         DrawColorControl("Color Begin", particleProperties.colorBegin);
         DrawColorControl("Color End", particleProperties.colorEnd);
         DrawFloatControl("Size Begin", particleProperties.sizeBegin, 0.01f, 0.0f, 5.0f);
         DrawFloatControl("Size End", particleProperties.sizeEnd, 0.01f, 0.0f, 5.0f);
 
-        DrawInspectorSectionHeader("Emitter");
-        DrawFloatControl("Emission Rate", m_Asset->EmissionRate, 1.0f, 0.0f, 500.0f);
-        DrawCheckboxControl("Looping", m_Asset->Looping);
     }
 
     void ParticleEmitterEditorPanel::SaveAsset()
@@ -244,10 +238,12 @@ namespace Himii
         if (!isOpen)
             return;
 
-        const float minWinW = 6.0f + MinPreviewWidth + MinPropertiesPanelWidth;
+        const float splitterWidth = 6.0f;
+        const float minimumWidth = splitterWidth + MinPreviewWidth + MinPropertiesPanelWidth
+                                 + 2.0f * ImGui::GetStyle().WindowPadding.x;
         ImGui::SetNextWindowSize(ImVec2(600, 450), ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowSizeConstraints(ImVec2(minWinW, 200.0f), ImVec2(FLT_MAX, FLT_MAX));
-        if (!ImGui::Begin("Particle Emitter Editor", &isOpen))
+        ImGui::SetNextWindowSizeConstraints(ImVec2(minimumWidth, 200.0f), ImVec2(FLT_MAX, FLT_MAX));
+        if (!ImGui::Begin("Particle Emitter Editor", &isOpen, ImGuiWindowFlags_HorizontalScrollbar))
         {
             ImGui::End();
             return;
@@ -273,7 +269,6 @@ namespace Himii
         });
         ImGui::Separator();
 
-        const float splitterWidth = 6.0f;
         float totalWidth = ImGui::GetContentRegionAvail().x;
         if (totalWidth < splitterWidth + MinPropertiesPanelWidth + MinPreviewWidth)
             totalWidth = splitterWidth + MinPropertiesPanelWidth + MinPreviewWidth;
@@ -309,7 +304,9 @@ namespace Himii
         ImGui::SameLine(0, 0);
 
         ImGui::BeginChild("Properties", ImVec2(m_PropertiesPanelWidth, -1), true);
+        BeginInspectorPropertiesStyle();
         UI_Properties();
+        EndInspectorPropertiesStyle();
         ImGui::EndChild();
 
         ImGui::End();
