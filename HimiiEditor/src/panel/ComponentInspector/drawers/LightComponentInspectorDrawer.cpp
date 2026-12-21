@@ -35,6 +35,8 @@ namespace Himii
                     DrawFloatControl("Intensity", component.Intensity, 0.05f, 0.0f, 0.0f, nullptr, nullptr, true,
                                      1.0f);
 
+                    if (IsInspectorPropertyMixed("Type"))
+                        return;
                     if (component.Type == LightType::Point)
                     {
                         DrawFloatControl("Range", component.Range, 0.1f, 0.01f, 0.0f, nullptr, nullptr, true,

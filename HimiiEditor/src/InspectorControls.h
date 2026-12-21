@@ -9,6 +9,8 @@
 #include <cstdint>
 
 #include <functional>
+#include <filesystem>
+#include <unordered_map>
 #include <string>
 
 struct ImGuiPayload;
@@ -16,6 +18,27 @@ struct ImVec2;
 
 namespace Himii
 {
+
+    /// 仅在当前组件绘制期间使用。向量的各个位分别对应 X、Y、Z。
+    struct InspectorPropertyState
+    {
+        std::unordered_map<std::string, unsigned> Mixed;
+        std::unordered_map<std::string, unsigned> Assigned;
+        std::string NextKey;
+        std::string Filter;
+        float* LabelWidth = nullptr;
+        std::function<void(const std::filesystem::path&)> RevealAsset;
+        AssetHandle NextAsset = 0;
+    };
+
+    /// 在指定的多选状态下绘制组件，退出时恢复外层状态。
+    void DrawInspectorProperties(InspectorPropertyState& state, const std::function<void()>& draw);
+    /// 当前选中对象在该属性上是否有不同值，用于控制依赖它的选项。
+    bool IsInspectorPropertyMixed(const std::string& key);
+    /// 自定义选择器显式提交值时调用，即使主选对象的值没有变化。
+    void RecordInspectorAssignment();
+    /// 为名称由资源决定的下一行指定稳定的属性键。
+    void SetNextInspectorPropertyKey(const std::string& key);
 
     constexpr float InspectorLabelColumnWidth = 140.0f;
     constexpr float InspectorResetColumnWidth = 22.0f;
@@ -142,6 +165,9 @@ namespace Himii
      * 紧凑引用字段：缩略图 + 限宽名称 + 可选「打开 Editor」。
      * 行级 Reset（清空）在有引用时显示；onOpenEditor 同时用于双击与名称旁按钮。
      */
+    /// 为下一行资源引用提供源文件标识，子资源使用所属源文件的标识。
+    void SetNextInspectorAsset(AssetHandle handle);
+
     void DrawObjectReferenceField(const char* label, const char* objectDisplayName, bool hasReference,
                                   const Ref<Texture2D>& previewTexture,
                                   const std::function<void()>& onClear,

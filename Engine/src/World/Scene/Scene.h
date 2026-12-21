@@ -17,6 +17,12 @@ namespace Himii
 {
     class Entity;
     class World;
+    struct CameraComponent;
+    struct SpriteAnimationComponent;
+    struct MeshComponent;
+    struct UITextComponent;
+    struct SoundPlayerComponent;
+    struct CanvasComponent;
 
     class Scene {
     public:
@@ -223,8 +229,14 @@ namespace Himii
         }
 
     private:
-        template<typename T>
-        void OnComponentAdded(Entity entity, T &component);
+        template<typename Component>
+        void OnComponentAdded(const Entity &, Component &) {}
+        void OnComponentAdded(Entity entity, CameraComponent &component);
+        void OnComponentAdded(Entity entity, SpriteAnimationComponent &component);
+        void OnComponentAdded(Entity entity, MeshComponent &component);
+        void OnComponentAdded(Entity entity, UITextComponent &component);
+        void OnComponentAdded(Entity entity, SoundPlayerComponent &component);
+        void OnComponentAdded(Entity entity, CanvasComponent &component);
 
         void RenderUI(float viewportWidth, float viewportHeight);
         void PrepareUserInterfaceFonts();

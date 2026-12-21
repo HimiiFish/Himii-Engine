@@ -48,7 +48,14 @@ namespace Himii
                         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - reservedWidth);
                         ImGui::InputText("##ClassName", classNameBuffer, sizeof(classNameBuffer));
                         if (ImGui::IsItemDeactivatedAfterEdit())
-                            component.ClassName = classNameBuffer;
+                        {
+                            RecordInspectorAssignment();
+                            if (component.ClassName != classNameBuffer)
+                            {
+                                component.ClassName = classNameBuffer;
+                                component.Fields.clear();
+                            }
+                        }
 
                         if (scriptClassExistsForButton)
                         {
@@ -71,6 +78,10 @@ namespace Himii
                         }
                     });
 
+                for (Entity target : drawContext.targets)
+                    if (target.GetComponent<ScriptComponent>().ClassName != component.ClassName)
+                        return;
+
                 bool scriptClassExists = false;
                 if (!component.ClassName.empty())
                     scriptClassExists = ScriptEngine::EntityClassExists(component.ClassName);
@@ -83,6 +94,19 @@ namespace Himii
 
                     for (auto& [name, field] : fields)
                     {
+                        bool common = true;
+                        for (Entity target : drawContext.targets)
+                        {
+                            const auto& other = target.GetComponent<ScriptComponent>().Fields;
+                            auto found = other.find(name);
+                            if (found == other.end() || found->second.Type != field.Type)
+                            {
+                                common = false;
+                                break;
+                            }
+                        }
+                        if (!common)
+                            continue;
                         if (field.Type == ScriptFieldType::Float)
                         {
                             float data = field.GetValue<float>();
@@ -232,11 +256,12 @@ namespace Himii
                                     }
 
                                     ImGui::PushItemWidth(-1.0f);
-                                    if (ImGui::BeginCombo("##EntityReference", preview.c_str()))
+                                    if (ImGui::BeginCombo("##EntityReference", IsInspectorPropertyMixed(name) ? "—" : preview.c_str()))
                                     {
-                                        if (ImGui::Selectable("None", data == UUID{}))
+                                        if (ImGui::Selectable("None", data == UUID(0)))
                                         {
-                                            data = {};
+                                            data = UUID(0);
+                                            RecordInspectorAssignment();
                                             field.SetValue(data);
                                             ScriptEngine::SetEntityField(
                                                 ScriptEngine::GetEntityScriptInstance(entity.GetUUID()), name, data);
@@ -256,6 +281,7 @@ namespace Himii
                                                 if (ImGui::Selectable(sceneEntity.GetName().c_str(), isSelected))
                                                 {
                                                     data = sceneUUID;
+                                                    RecordInspectorAssignment();
                                                     field.SetValue(data);
                                                     ScriptEngine::SetEntityField(
                                                         ScriptEngine::GetEntityScriptInstance(entity.GetUUID()),
@@ -273,7 +299,7 @@ namespace Himii
                         else if (field.Type == ScriptFieldType::Button)
                         {
                             UUID data = field.GetValue<UUID>();
-                            const bool showResetButton = data != UUID{};
+                            const bool showResetButton = data != UUID(0);
                             DrawPropertyRow(
                                 name.c_str(),
                                 [&]()
@@ -289,11 +315,12 @@ namespace Himii
                                     }
 
                                     ImGui::PushItemWidth(-1.0f);
-                                    if (ImGui::BeginCombo("##ButtonReference", preview.c_str()))
+                                    if (ImGui::BeginCombo("##ButtonReference", IsInspectorPropertyMixed(name) ? "—" : preview.c_str()))
                                     {
-                                        if (ImGui::Selectable("None", data == UUID{}))
+                                        if (ImGui::Selectable("None", data == UUID(0)))
                                         {
-                                            data = {};
+                                            data = UUID(0);
+                                            RecordInspectorAssignment();
                                             field.SetValue(data);
                                             ScriptEngine::SetEntityField(
                                                 ScriptEngine::GetEntityScriptInstance(entity.GetUUID()), name, data);
@@ -321,6 +348,7 @@ namespace Himii
                                                         continue;
 
                                                     data = referencedEntityIdentifier;
+                                                    RecordInspectorAssignment();
                                                     field.SetValue(data);
                                                     ScriptEngine::SetEntityField(
                                                         ScriptEngine::GetEntityScriptInstance(entity.GetUUID()),
@@ -338,7 +366,8 @@ namespace Himii
                                 showResetButton,
                                 [&]()
                                 {
-                                    data = {};
+                                    data = UUID(0);
+                                    RecordInspectorAssignment();
                                     field.SetValue(data);
                                     ScriptEngine::SetEntityField(
                                         ScriptEngine::GetEntityScriptInstance(entity.GetUUID()), name, data);

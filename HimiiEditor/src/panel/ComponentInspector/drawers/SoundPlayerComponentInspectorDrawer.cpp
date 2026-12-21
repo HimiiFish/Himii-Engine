@@ -46,6 +46,7 @@ namespace Himii
                 const std::string soundDisplayName =
                     ResolveAssetDisplayName(component.SoundHandle, "None (drag .wav/.ogg/.mp3)");
 
+                SetNextInspectorAsset(component.SoundHandle);
                 DrawObjectReferenceField(
                     "Sound", soundDisplayName.c_str(), component.SoundHandle != 0, nullptr,
                     [&]()

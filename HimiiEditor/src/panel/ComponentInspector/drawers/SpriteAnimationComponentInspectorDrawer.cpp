@@ -42,6 +42,7 @@ namespace Himii
                     animationDisplayName = metadata.FilePath.filename().string();
                 }
 
+                SetNextInspectorAsset(component.AnimationHandle);
                 DrawObjectReferenceField(
                     "Animation", animationDisplayName.c_str(), component.AnimationHandle != 0, nullptr,
                     [&]()
@@ -94,7 +95,7 @@ namespace Himii
                     return animation ? animation->GetAnimationNames() : std::vector<std::string>{};
                 }();
 
-                if (!animationNames.empty())
+                if (!IsInspectorPropertyMixed("Animation") && !animationNames.empty())
                 {
                     int selectedAnimationIndex = 0;
                     for (size_t nameIndex = 0; nameIndex < animationNames.size(); ++nameIndex)
@@ -145,6 +146,8 @@ namespace Himii
                         : 0;
                 }();
 
+                if (drawContext.targets.size() > 1)
+                    return;
                 if (frameCount > 0)
                 {
                     int currentFrame = component.CurrentFrame;

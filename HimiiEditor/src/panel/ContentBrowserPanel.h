@@ -20,6 +20,8 @@ namespace Himii
         void OnImGuiRender();
 
         void Refresh();
+        /// 将浏览器切换到指定资源所在的目录并选中该文件，不打开资源编辑器。
+        void RevealAsset(const std::filesystem::path& path);
         /// 浏览器获得焦点时，编辑器应将资源快捷键交给此面板。
         bool HasFocus() const { return m_HasFocus; }
         /// 文件操作成功后传递原路径和新路径，均为项目资源目录内的绝对路径。
@@ -176,6 +178,7 @@ namespace Himii
         bool m_ConfirmScriptCopy = false;
         bool m_RefreshEntries = true;
         bool m_RefreshPreviews = false;
+        std::filesystem::path m_PendingReveal;
         bool m_ScrollToTop = false;
         double m_NextRefresh = 0;
         std::unordered_map<uint64_t, std::array<float, 64>> m_Waveforms;

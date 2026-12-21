@@ -30,8 +30,9 @@ namespace Himii
                 DrawVec3Control("Position", component.Position, 0.0f);
                 glm::vec3 rotationDegrees = glm::degrees(component.Rotation);
                 DrawVec3Control("Rotation", rotationDegrees, 0.0f);
-                if (rotationDegrees != glm::degrees(component.Rotation))
-                    component.Rotation = glm::radians(rotationDegrees);
+                for (int axis = 0; axis < 3; ++axis)
+                    if (rotationDegrees[axis] != glm::degrees(component.Rotation[axis]))
+                        component.Rotation[axis] = glm::radians(rotationDegrees[axis]);
                 DrawVec3Control("Scale", component.Scale, 1.0f);
             },
             [&]()

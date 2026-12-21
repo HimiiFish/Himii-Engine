@@ -261,6 +261,8 @@ namespace Himii
         bool m_ShowParticleEmitterEditor = false;
 
         ConsolePanel m_ConsolePanel;
+        void DrawHistory();
+        bool m_ShowHistory = false;
         bool m_ShowConsole = true;
 
         EditorPreferencesPanel m_EditorPreferencesPanel;

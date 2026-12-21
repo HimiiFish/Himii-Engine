@@ -47,6 +47,7 @@ namespace Himii
                 const std::string emitterDisplayName =
                     ResolveParticleEmitterDisplayName(component.EmitterHandle);
 
+                SetNextInspectorAsset(component.EmitterHandle);
                 DrawObjectReferenceField(
                     "Emitter", emitterDisplayName.c_str(), component.EmitterHandle != 0, nullptr,
                     [&]()

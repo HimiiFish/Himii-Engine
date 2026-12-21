@@ -32,6 +32,7 @@ namespace Himii
             command->m_Scene = scene;
             command->m_Identifier = entity.GetUUID();
             command->m_Added = added;
+            command->Description = added ? "Add Component" : "Remove Component";
             command->m_Apply = [value = entity.GetComponent<Component>()](Entity target, bool present) mutable
             {
                 if (present && !target.HasComponent<Component>())

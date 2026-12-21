@@ -875,7 +875,11 @@ namespace Himii
                 }
             }
             m_SceneHierarchyPanel.OnImGuiRender();
+            if (auto path = m_SceneHierarchyPanel.ConsumeRevealRequest(); !path.empty())
+                m_ContentBrowserPanel.RevealAsset(path);
             m_ContentBrowserPanel.OnImGuiRender();
+            if (m_ShowHistory)
+                DrawHistory();
             if (m_ShowConsole)
                 m_ConsolePanel.OnImGuiRender(&m_ShowConsole);
             if (m_ShowFontDiagnostics)
@@ -1757,7 +1761,10 @@ namespace Himii
                 changed = true;
             }
             if (changed)
+            {
+                group->Description = "Transform Selection";
                 m_CommandHistory.Execute(std::move(group));
+            }
         }
         m_TransformTargets.clear();
         m_GizmoTransformCaptureActive = false;
@@ -2903,6 +2910,7 @@ namespace Himii
             ImGui::MenuItem("Material Editor", nullptr, &m_ShowMaterialEditor);
             ImGui::MenuItem("TileMap Setup", nullptr, &m_ShowTileMapEditor);
             ImGui::MenuItem("Particle Emitter Editor", nullptr, &m_ShowParticleEmitterEditor);
+            ImGui::MenuItem("History", nullptr, &m_ShowHistory);
             ImGui::MenuItem("Console", nullptr, &m_ShowConsole);
             ImGui::MenuItem("Font Diagnostics", nullptr, &m_ShowFontDiagnostics);
             ImGui::MenuItem("Show Grid", nullptr, &m_ShowGrid);
@@ -3724,6 +3732,7 @@ namespace Himii
         {
             m_SceneHierarchyPanel.RestoreSelection(created ? copies : originals);
         });
+        group->Description = "Duplicate Selection";
         m_CommandHistory.Execute(std::move(group));
         m_SelectionBeforeCopy.clear();
     }
@@ -4614,4 +4623,30 @@ namespace Himii
         }
     }
 
+    void EditorLayer::DrawHistory()
+    {
+        ImGui::SetNextWindowSize(ImVec2(300, 360), ImGuiCond_FirstUseEver);
+        if (ImGui::Begin("History", &m_ShowHistory))
+        {
+            ImGui::BeginDisabled(m_SceneState != SceneState::Edit || m_GizmoTransformCaptureActive);
+            const size_t cursor = m_CommandHistory.GetCursor();
+            size_t target = cursor;
+            for (size_t index = 0; index <= m_CommandHistory.GetCount(); ++index)
+            {
+                ImGui::PushID(static_cast<int>(index));
+                if (index > cursor)
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                const char* name = index ? m_CommandHistory.GetDescription(index - 1).c_str() : "Oldest State";
+                if (ImGui::Selectable(name, index == cursor))
+                    target = index;
+                if (index > cursor)
+                    ImGui::PopStyleColor();
+                ImGui::PopID();
+            }
+            ImGui::EndDisabled();
+            while (target < m_CommandHistory.GetCursor() && m_CommandHistory.Undo()) {}
+            while (target > m_CommandHistory.GetCursor() && m_CommandHistory.Redo()) {}
+        }
+        ImGui::End();
+    }
 } // namespace Himii

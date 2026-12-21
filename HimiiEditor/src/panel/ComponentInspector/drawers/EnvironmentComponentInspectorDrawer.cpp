@@ -83,6 +83,7 @@ namespace Himii
 
                     const std::string environmentDisplayName =
                             ResolveEnvironmentMapDisplayName(component.EnvironmentMap);
+                    SetNextInspectorAsset(component.EnvironmentMap);
                     DrawObjectReferenceField(
                             "Environment Map", environmentDisplayName.c_str(),
                             component.EnvironmentMap != 0, nullptr,

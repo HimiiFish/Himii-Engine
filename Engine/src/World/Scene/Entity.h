@@ -10,6 +10,29 @@
 
 namespace Himii
 {
+    namespace SceneInternal
+    {
+        // 实体创建时指定身份和名称。独立复制实体时保留新身份，不继承原父级。
+        using CreationComponents = entt::type_list<IDComponent, TagComponent>;
+        using HierarchyComponents = entt::type_list<RelationshipComponent>;
+        using ValueComponents = entt::type_list<
+                SpriteRendererComponent, CircleRendererComponent, CameraComponent, ScriptComponent,
+                MeshComponent, LightComponent, EnvironmentComponent, TilemapComponent,
+                TilemapCollider2DComponent, UIImageComponent, UITextComponent>;
+        // 这些组件必须在 Scene.cpp 提供对应的运行时状态重置函数。
+        using StatefulComponents = entt::type_list<
+                TransformComponent, RectTransformComponent, NativeScriptComponent, Rigidbody2DComponent,
+                BoxCollider2DComponent, CircleCollider2DComponent, SpriteAnimationComponent,
+                ParticleEmitterComponent, UIButtonComponent, SoundPlayerComponent>;
+        // Canvas 初始化依赖已经复制好的矩形变换。
+        using EntityComponents = entt::type_list_cat_t<ValueComponents, StatefulComponents,
+                                                        entt::type_list<CanvasComponent>>;
+        using SceneComponents = entt::type_list_cat_t<EntityComponents, HierarchyComponents>;
+        using RegisteredComponents = entt::type_list_cat_t<CreationComponents, SceneComponents>;
+
+        template<typename Component>
+        inline constexpr bool IsRegisteredComponent = entt::type_list_contains_v<RegisteredComponents, Component>;
+    }
 
     class Entity {
     public:
@@ -21,18 +44,18 @@ namespace Himii
         template<typename T, typename... Args>
         T &AddComponent(Args &&...args)
         {
-            ValidateTransformDomain<T>();
+            ValidateComponent<T>();
             T &component = m_Scene->m_Registry.emplace<T>(m_EntityHandle, std::forward<Args>(args)...);
-            m_Scene->OnComponentAdded<T>(*this, component);
+            m_Scene->OnComponentAdded(*this, component);
             return component;
         }
 
         template<typename T, typename... Args>
         T &AddOrReplaceComponent(Args &&...args)
         {
-            ValidateTransformDomain<T>();
+            ValidateComponent<T>();
             T &component = m_Scene->m_Registry.emplace_or_replace<T>(m_EntityHandle, std::forward<Args>(args)...);
-            m_Scene->OnComponentAdded<T>(*this, component);
+            m_Scene->OnComponentAdded(*this, component);
             return component;
         }
 
@@ -107,8 +130,10 @@ namespace Himii
 
     private:
         template<typename T>
-        void ValidateTransformDomain() const
+        void ValidateComponent() const
         {
+            static_assert(SceneInternal::IsRegisteredComponent<T>,
+                          "请在 Entity.h 的 SceneInternal 组件清单中登记组件并指定复制方式。");
             if constexpr (std::is_same_v<T, TransformComponent>)
             {
                 if (HasComponent<RectTransformComponent>())

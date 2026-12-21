@@ -4,6 +4,7 @@
 #include "commands/IEditorCommand.h"
 #include "Module/Render/RenderCore/Texture.h"
 
+#include <any>
 #include <array>
 #include <filesystem>
 #include <functional>
@@ -41,6 +42,14 @@ namespace Himii
         void RestoreSelection(const std::vector<UUID> &identifiers);
         /// 将当前选中的子树作为一次删除操作。
         void DeleteSelection();
+
+        /// 取出本帧请求在资源浏览器中选中的源文件。
+        std::filesystem::path ConsumeRevealRequest()
+        {
+            std::filesystem::path path;
+            path.swap(m_RevealRequest);
+            return path;
+        }
 
         AssetHandle GetTileMapEditorRequest()
         {
@@ -116,10 +125,16 @@ namespace Himii
         std::filesystem::path m_AnimationEditorRequest;
 
         EditorCommandHistory* m_CommandHistory = nullptr;
+        std::any m_ComponentClipboard;
+        std::vector<Entity> m_InspectorTargets;
         Scope<IEditorCommand> m_PendingInspectorChange;
         bool m_PrefabAuthoringEnabled = true;
 
         std::string m_TagEditStartValue;
+        std::filesystem::path m_RevealRequest;
+        std::array<char, 128> m_PropertySearch{};
+        std::unordered_map<std::string, bool> m_ComponentExpansion;
+        float m_PropertyLabelWidth = 140.0f;
         std::array<char, 128> m_EntitySearch{};
         std::unordered_set<uint64_t> m_FilteredEntities;
         bool m_ExpandSearchResults = false;

@@ -69,6 +69,7 @@ namespace Himii
         : m_Scene(scene)
         , m_CreateEntityFunction(std::move(createEntityFunction))
     {
+        Description = "Create Entity";
     }
 
     void CreateEntityCommand::Execute()
@@ -100,6 +101,7 @@ namespace Himii
         , m_EntityIdentifier(entity.GetUUID())
         , m_OnEntityRestored(std::move(onEntityRestored))
     {
+        Description = "Delete Entity";
         m_EntitySnapshotYaml = EntitySnapshot::SerializeSubtree(m_Scene, entity);
     }
 
@@ -126,6 +128,7 @@ namespace Himii
         , m_BeforeTransform(beforeTransform)
         , m_AfterTransform(afterTransform)
     {
+        Description = "Transform";
     }
 
     void ModifyTransformCommand::ApplyTransform(const TransformComponent& transform)
@@ -168,6 +171,7 @@ namespace Himii
         , m_BeforeTransform(beforeTransform)
         , m_AfterTransform(afterTransform)
     {
+        Description = "Rect Transform";
     }
 
     void ModifyRectTransformCommand::ApplyTransform(const RectTransformComponent& transform)
@@ -208,6 +212,7 @@ namespace Himii
         , m_BeforeFontSize(beforeFontSize)
         , m_AfterFontSize(afterFontSize)
     {
+        Description = "Change Font Size";
     }
 
     void ModifyUITextFontSizeCommand::ApplyFontSize(float fontSize)
@@ -244,6 +249,7 @@ namespace Himii
         , m_BeforeTag(std::move(beforeTag))
         , m_AfterTag(std::move(afterTag))
     {
+        Description = "Rename Entity";
     }
 
     void ModifyEntityTagCommand::ApplyTag(const std::string& tag)
@@ -270,6 +276,7 @@ namespace Himii
         , m_ParentAfterIdentifier(newParent ? newParent.GetUUID() : UUID(0))
         , m_KeepWorldPosition(keepWorldPosition)
     {
+        Description = "Reparent Entity";
         m_IsUserInterface = child.HasComponent<RectTransformComponent>();
         Entity parentBefore = scene->GetParentEntity(child);
         m_ParentBeforeIdentifier = parentBefore ? parentBefore.GetUUID() : UUID(0);
@@ -344,6 +351,7 @@ namespace Himii
         : m_Scene(scene)
         , m_RootIdentifier(rootIdentifier)
     {
+        Description = "Instantiate Prefab";
     }
 
     void InstantiatePrefabCommand::Execute()

@@ -12,6 +12,8 @@ namespace Himii
         if (!command)
             return;
 
+        if (command->Description.empty())
+            command->Description = "Edit Selection";
         command->Execute();
 
         m_UndoStack.push_back(std::move(command));
@@ -19,6 +21,12 @@ namespace Himii
 
         if (m_UndoStack.size() > m_MaximumDepth)
             m_UndoStack.erase(m_UndoStack.begin());
+    }
+
+    const std::string& EditorCommandHistory::GetDescription(size_t index) const
+    {
+        return index < GetCursor() ? m_UndoStack.at(index)->Description
+                                   : m_RedoStack.at(GetCount() - 1 - index)->Description;
     }
 
     bool EditorCommandHistory::Undo()

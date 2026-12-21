@@ -41,7 +41,7 @@ namespace Himii
                         camera.SetProjectionType(static_cast<SceneCamera::ProjectionType>(newIndex));
                     });
 
-                if (camera.GetProjectionType() == SceneCamera::ProjectionType::Perspective)
+                if (!IsInspectorPropertyMixed("Projection") && camera.GetProjectionType() == SceneCamera::ProjectionType::Perspective)
                 {
                     float perspectiveFieldOfView = glm::degrees(camera.GetPerspectiveVerticalFOV());
                     DrawFloatControl("Vertical FOV", perspectiveFieldOfView);
@@ -57,7 +57,7 @@ namespace Himii
                     camera.SetPerspectiveFarClip(perspectiveFar);
                 }
 
-                if (camera.GetProjectionType() == SceneCamera::ProjectionType::Orthographic)
+                if (!IsInspectorPropertyMixed("Projection") && camera.GetProjectionType() == SceneCamera::ProjectionType::Orthographic)
                 {
                     float orthographicSize = camera.GetOrthographicSize();
                     DrawFloatControl("Size", orthographicSize);

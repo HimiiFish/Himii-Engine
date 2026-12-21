@@ -46,7 +46,7 @@ namespace Himii
 
                     parentTextureHandle =
                         assetManager->GetTextureHandleForSprite(component.SpriteAssetHandle);
-                    if (parentTextureHandle != 0)
+                    if (parentTextureHandle != 0 && assetManager->IsAssetHandleValid(parentTextureHandle))
                     {
                         Ref<Asset> textureAsset = assetManager->GetAsset(parentTextureHandle);
                         if (textureAsset)
@@ -61,6 +61,7 @@ namespace Himii
                     displayName = displayNameStorage.c_str();
                 }
 
+                SetNextInspectorAsset(parentTextureHandle);
                 DrawObjectReferenceField(
                     "Sprite", displayName, component.SpriteAssetHandle != 0, previewTexture,
                     [&]()
@@ -77,7 +78,7 @@ namespace Himii
                             drawContext.requestTextureInspector(parentTextureHandle);
                     });
 
-                if (assetManager && parentTextureHandle != 0)
+                if (assetManager && parentTextureHandle != 0 && !IsInspectorPropertyMixed("Sprite"))
                 {
                     const std::vector<SpriteDefinition>& sprites =
                         assetManager->GetSpritesForTexture(parentTextureHandle);

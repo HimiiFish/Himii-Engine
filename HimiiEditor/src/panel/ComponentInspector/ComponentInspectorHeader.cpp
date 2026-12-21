@@ -1,6 +1,4 @@
 #include "ComponentInspectorHeader.h"
-#include "commands/EditorCommands.h"
-#include "commands/EditorCommandHistory.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -17,10 +15,11 @@ namespace Himii
         const std::function<void()>& removeComponentAction)
     {
         ImGui::PushID(componentTypeKey.c_str());
-        const ImGuiID openState = ImGui::GetID("Expanded");
-        bool open = ImGui::GetStateStorage()->GetBool(openState, true);
+        const bool searching = !drawContext.search.empty();
+        bool open = searching || !drawContext.expansion
+                || drawContext.expansion->try_emplace(componentTypeKey, true).first->second;
         const float fontSize = ImGui::GetFontSize();
-        const float height = fontSize * 1.65f;
+        const float height = fontSize * 1.55f;
         const float width = ImGui::GetContentRegionAvail().x;
         const float titleWidth = std::max(1.0f, width - height);
         const ImVec2 origin = ImGui::GetCursorScreenPos();
@@ -28,13 +27,12 @@ namespace Himii
         ImDrawList* drawing = ImGui::GetWindowDrawList();
         const ImU32 textColor = ImGui::GetColorU32(ImGuiCol_Text);
         const float rounding = ImGui::GetStyle().FrameRounding;
-        drawing->AddRectFilled(origin, ImVec2(origin.x + width, origin.y + height),
-                               ImGui::GetColorU32(ImGuiCol_FrameBg), rounding);
+        drawing->AddLine(origin, ImVec2(origin.x + width, origin.y), ImGui::GetColorU32(ImGuiCol_Separator));
 
-        if (ImGui::InvisibleButton("##Expand", ImVec2(titleWidth, height)))
+        if (ImGui::InvisibleButton("##Expand", ImVec2(titleWidth, height)) && !searching && drawContext.expansion)
         {
             open = !open;
-            ImGui::GetStateStorage()->SetBool(openState, open);
+            (*drawContext.expansion)[componentTypeKey] = open;
         }
         if (ImGui::IsItemHovered())
         {
@@ -46,15 +44,17 @@ namespace Himii
 
         drawing->PushClipRect(origin, ImGui::GetItemRectMax(), true);
         const float top = middle - fontSize * 0.5f;
-        ImGui::RenderArrow(drawing, ImVec2(origin.x + fontSize * 0.3f, top), textColor,
-                           open ? ImGuiDir_Down : ImGuiDir_Right);
-        float labelLeft = origin.x + fontSize * 1.55f;
-        if (componentIcon)
+        ImGui::RenderArrow(drawing, ImVec2(origin.x + fontSize * 0.23f, top + fontSize * 0.1f), textColor,
+                           open ? ImGuiDir_Down : ImGuiDir_Right, 0.8f);
+        float labelLeft = origin.x + fontSize * 1.32f;
+        const auto icon = !componentIcon && drawContext.getComponentIcon
+                ? drawContext.getComponentIcon(displayName) : componentIcon;
+        if (icon)
         {
-            drawing->AddImage((ImTextureID)componentIcon->GetRendererID(),
+            drawing->AddImage((ImTextureID)icon->GetRendererID(),
                               ImVec2(labelLeft, top), ImVec2(labelLeft + fontSize, top + fontSize),
                               ImVec2(0, 1), ImVec2(1, 0));
-            labelLeft += fontSize * 1.4f;
+            labelLeft += fontSize * 1.32f;
         }
         drawing->AddText(ImVec2(labelLeft, top), textColor, displayName.c_str());
         drawing->PopClipRect();
@@ -73,27 +73,37 @@ namespace Himii
         for (int index = -1; index <= 1; ++index)
             drawing->AddCircleFilled(ImVec2(center + index * fontSize * 0.3f, middle), fontSize * 0.085f, textColor);
 
-        bool drawComponentRemoved = false;
-        bool clickedRemove = false;
         if (ImGui::BeginPopup("ComponentMenu"))
         {
-            clickedRemove = ImGui::MenuItem("Remove Component", nullptr, false, static_cast<bool>(removeComponentAction));
+            if (drawContext.commandHistory)
+            {
+                if (ImGui::MenuItem("Reset", nullptr, false, !drawContext.readOnly))
+                    drawContext.action = ComponentAction::Reset;
+                ImGui::Separator();
+                if (ImGui::MenuItem("Copy Component"))
+                    drawContext.action = ComponentAction::Copy;
+                if (drawContext.targets.size() > 1 && ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Copy from %s", drawContext.entity.GetName().c_str());
+                if (ImGui::MenuItem("Paste Component Values", nullptr, false, drawContext.canPaste))
+                    drawContext.action = ComponentAction::Paste;
+                if (ImGui::MenuItem("Paste Component As New", nullptr, false, drawContext.canPasteAsNew))
+                    drawContext.action = ComponentAction::PasteAsNew;
+                ImGui::Separator();
+            }
+            if (ImGui::MenuItem("Remove Component", nullptr, false, drawContext.canRemove && removeComponentAction))
+                drawContext.action = ComponentAction::Remove;
             ImGui::EndPopup();
         }
 
-        if (clickedRemove && removeComponentAction)
-        {
-            auto command = drawContext.commandHistory
-                    ? ComponentPresenceCommand::CaptureRemoval(componentTypeKey, drawContext.scene, drawContext.entity)
-                    : nullptr;
+        // 编辑模式下延迟到绘制结束后再修改组件存储，避免使绘制器捕获的引用失效。
+        if (!drawContext.commandHistory && drawContext.action == ComponentAction::Remove)
             removeComponentAction();
-            if (command)
-                drawContext.commandHistory->Execute(std::move(command));
-            drawComponentRemoved = true;
-        }
-
-        if (open && !drawComponentRemoved && drawComponentContent)
+        if (open && drawContext.action == ComponentAction::None && drawComponentContent)
+        {
+            ImGui::BeginDisabled(drawContext.readOnly);
             drawComponentContent();
+            ImGui::EndDisabled();
+        }
 
         ImGui::PopID();
     }

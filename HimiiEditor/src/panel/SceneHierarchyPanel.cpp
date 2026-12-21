@@ -88,6 +88,10 @@ namespace Himii
         if (m_Context != context)
         {
             m_PendingInspectorChange.reset();
+            m_ComponentClipboard.reset();
+            m_RevealRequest.clear();
+            m_PropertySearch.fill(0);
+            m_InspectorTargets.clear();
             m_LockedEntityIdentifier = 0;
             SetSelectedEntity({});
         }
@@ -211,6 +215,7 @@ namespace Himii
             else
                 RestoreSelection(previous);
         });
+        group->Description = "Delete Selection";
         if (m_CommandHistory)
             m_CommandHistory->Execute(std::move(group));
         else
@@ -374,6 +379,10 @@ namespace Himii
         if (inspectedEntity)
         {
             ImGui::PushID(reinterpret_cast<void*>(static_cast<uintptr_t>(inspectedEntity.GetUUID())));
+            m_InspectorTargets = m_CommandHistory && !static_cast<uint64_t>(m_LockedEntityIdentifier)
+                    ? GetSelectedEntities() : std::vector<Entity>{inspectedEntity};
+            if (m_InspectorTargets.empty())
+                m_InspectorTargets.push_back(inspectedEntity);
             DrawComponents(inspectedEntity);
 
             if (ImGui::BeginPopupContextWindow("PropertiesMenu",
@@ -925,18 +934,29 @@ namespace Himii
         ImGui::Dummy(ImVec2(fontSize, height));
         ImGui::SameLine();
 
-        auto& tag = entity.GetComponent<TagComponent>().Tag;
-        std::vector<char> buffer(tag.begin(), tag.end());
-        buffer.resize(tag.size() + 256, '\0');
-        ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - height - ImGui::GetStyle().ItemSpacing.x));
-        const bool edited = ImGui::InputText("##EntityName", buffer.data(), buffer.size());
-        if (ImGui::IsItemActivated())
-            m_TagEditStartValue = tag;
-        if (edited)
-            tag = buffer.data();
-        if (ImGui::IsItemDeactivatedAfterEdit() && tag != m_TagEditStartValue && m_CommandHistory)
-            m_CommandHistory->Execute(CreateScope<ModifyEntityTagCommand>(
-                    m_Context, entity.GetUUID(), m_TagEditStartValue, tag));
+        if (m_InspectorTargets.size() > 1)
+        {
+            ImGui::AlignTextToFramePadding();
+            ImGui::Text("%zu entities selected", m_InspectorTargets.size());
+            ImGui::SameLine();
+            ImGui::Dummy(ImVec2(std::max(1.0f, ImGui::GetContentRegionAvail().x - height
+                                               - ImGui::GetStyle().ItemSpacing.x), height));
+        }
+        else
+        {
+            auto& tag = entity.GetComponent<TagComponent>().Tag;
+            std::vector<char> buffer(tag.begin(), tag.end());
+            buffer.resize(tag.size() + 256, '\0');
+            ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - height - ImGui::GetStyle().ItemSpacing.x));
+            const bool edited = ImGui::InputText("##EntityName", buffer.data(), buffer.size());
+            if (ImGui::IsItemActivated())
+                m_TagEditStartValue = tag;
+            if (edited)
+                tag = buffer.data();
+            if (ImGui::IsItemDeactivatedAfterEdit() && tag != m_TagEditStartValue && m_CommandHistory)
+                m_CommandHistory->Execute(CreateScope<ModifyEntityTagCommand>(
+                        m_Context, entity.GetUUID(), m_TagEditStartValue, tag));
+        }
 
         ImGui::SameLine();
         const bool locked = static_cast<uint64_t>(m_LockedEntityIdentifier) != 0;
@@ -961,7 +981,43 @@ namespace Himii
         ImGui::PopStyleVar();
         ImGui::Spacing();
 
+        const float buttonSize = ImGui::GetFrameHeight();
+        const float spacing = ImGui::GetStyle().ItemSpacing.x;
+        const bool searching = m_PropertySearch[0] != 0;
+        ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x
+                                               - (buttonSize + spacing) * (searching ? 3 : 2)));
+        ImGui::InputTextWithHint("##PropertySearch", "Search components or properties...",
+                                 m_PropertySearch.data(), m_PropertySearch.size(), ImGuiInputTextFlags_EscapeClearsAll);
+        if (searching)
+        {
+            ImGui::SameLine();
+            if (ImGui::Button("x##ClearSearch", ImVec2(buttonSize, buttonSize)))
+                m_PropertySearch.fill(0);
+            DrawInspectorTooltipIfHovered("Clear search");
+        }
+        auto drawExpansionButton = [&](bool expand)
+        {
+            ImGui::SameLine();
+            if (ImGui::ArrowButton(expand ? "##ExpandAll" : "##CollapseAll", expand ? ImGuiDir_Down : ImGuiDir_Right))
+            {
+                m_PropertySearch.fill(0);
+                for (const auto& entry : ComponentInspectorRegistry::Get().GetEntries())
+                    m_ComponentExpansion[entry.componentTypeKey] = expand;
+            }
+            DrawInspectorTooltipIfHovered(expand ? "Expand all" : "Collapse all");
+        };
+        drawExpansionButton(true);
+        drawExpansionButton(false);
+        ImGui::Spacing();
+
         ComponentInspectorDrawContext componentInspectorDrawContext;
+        componentInspectorDrawContext.search = m_PropertySearch.data();
+        componentInspectorDrawContext.expansion = &m_ComponentExpansion;
+        componentInspectorDrawContext.labelWidth = &m_PropertyLabelWidth;
+        componentInspectorDrawContext.revealAsset = [this](const std::filesystem::path& path)
+        {
+            m_RevealRequest = path;
+        };
         componentInspectorDrawContext.scene = m_Context;
         componentInspectorDrawContext.entity = entity;
         componentInspectorDrawContext.commandHistory = m_CommandHistory;
@@ -1000,38 +1056,17 @@ namespace Himii
             m_TileMapEditorRequest = handle;
         };
 
-        const bool spatial = entity.HasComponent<TransformComponent>();
-        const bool rectangle = entity.HasComponent<RectTransformComponent>() && !entity.HasComponent<CanvasComponent>();
-        const auto before = spatial ? entity.GetComponent<TransformComponent>() : TransformComponent{};
-        const auto layout = rectangle ? entity.GetComponent<RectTransformComponent>() : RectTransformComponent{};
+        componentInspectorDrawContext.targets = m_InspectorTargets;
+        componentInspectorDrawContext.clipboard = &m_ComponentClipboard;
+        componentInspectorDrawContext.recordChange = [this](Scope<IEditorCommand> change)
+        {
+            if (m_PendingInspectorChange && m_PendingInspectorChange->TryMerge(*change))
+                return;
+            if (m_PendingInspectorChange)
+                m_CommandHistory->Execute(std::move(m_PendingInspectorChange));
+            m_PendingInspectorChange = std::move(change);
+        };
         ComponentInspectorRegistry::Get().DrawAll(componentInspectorDrawContext);
-
-        // 控件的激活与释放通常跨越多帧，只在本次交互内合并预览变化。
-        Scope<IEditorCommand> change;
-        if (spatial && entity.HasComponent<TransformComponent>())
-        {
-            const auto &after = entity.GetComponent<TransformComponent>();
-            if (before.Position != after.Position || before.Rotation != after.Rotation || before.Scale != after.Scale)
-                change = CreateScope<ModifyTransformCommand>(m_Context, entity.GetUUID(), before, after);
-        }
-        if (rectangle && entity.HasComponent<RectTransformComponent>())
-        {
-            const auto &after = entity.GetComponent<RectTransformComponent>();
-            if (layout.AnchorMinimum != after.AnchorMinimum || layout.AnchorMaximum != after.AnchorMaximum
-                || layout.Pivot != after.Pivot || layout.AnchoredPosition != after.AnchoredPosition
-                || layout.RotationRadians != after.RotationRadians || layout.SizeDelta != after.SizeDelta)
-                change = CreateScope<ModifyRectTransformCommand>(m_Context, entity.GetUUID(), layout, after);
-        }
-        if (change)
-        {
-            m_Context->NotifyEntityLocalTransformChanged(entity);
-            if (m_CommandHistory && (!m_PendingInspectorChange || !m_PendingInspectorChange->TryMerge(*change)))
-            {
-                if (m_PendingInspectorChange)
-                    m_CommandHistory->Execute(std::move(m_PendingInspectorChange));
-                m_PendingInspectorChange = std::move(change);
-            }
-        }
 
         ImGui::Spacing();
         const float available = ImGui::GetContentRegionAvail().x;
@@ -1062,8 +1097,26 @@ namespace Himii
         if (!entity)
             return;
 
-        const bool userInterfaceEntity =
-                entity.HasComponent<RectTransformComponent>();
+        if (m_CommandHistory && m_ComponentClipboard.has_value() && searchFilter.empty())
+        {
+            ComponentInspectorDrawContext context;
+            context.scene = m_Context;
+            context.targets = m_InspectorTargets;
+            context.commandHistory = m_CommandHistory;
+            context.clipboard = &m_ComponentClipboard;
+            auto& registry = ComponentInspectorRegistry::Get();
+            if (ImGui::MenuItem("Paste Component As New", nullptr, false, registry.PasteAsNew(context, false)))
+                registry.PasteAsNew(context, true);
+            ImGui::Separator();
+        }
+        const bool userInterfaceEntity = entity.HasComponent<RectTransformComponent>();
+        if (std::any_of(m_InspectorTargets.begin(), m_InspectorTargets.end(), [=](Entity target)
+            { return target.HasComponent<RectTransformComponent>() != userInterfaceEntity; }))
+        {
+            DisplayAddComponentEntry<ScriptComponent>(entity, "Script", searchFilter);
+            DisplayAddComponentEntry<SoundPlayerComponent>(entity, "Sound Player", searchFilter);
+            return;
+        }
 
         const auto drawRenderingEntries = [this, entity, &searchFilter]()
         {
@@ -1100,7 +1153,7 @@ namespace Himii
         };
         const auto drawUserInterfaceEntries = [this, entity, &searchFilter]()
         {
-            if (!m_Context->FindCanvasEntity())
+            if (m_InspectorTargets.size() == 1 && !m_Context->FindCanvasEntity())
                 DisplayAddComponentEntry<CanvasComponent>(entity, "Canvas", searchFilter);
             DisplayAddComponentEntry<UIImageComponent>(entity, "Image", searchFilter);
             DisplayAddComponentEntry<UITextComponent>(entity, "Text", searchFilter);
@@ -1183,17 +1236,25 @@ namespace Himii
     void SceneHierarchyPanel::DisplayAddComponentEntry(Entity entity, const std::string &entryName,
                                                        const std::string &searchFilter)
     {
-        if (!entity.HasComponent<T>()
-            && ContainsCaseInsensitive(entryName, searchFilter))
+        if (!ContainsCaseInsensitive(entryName, searchFilter)
+            || std::all_of(m_InspectorTargets.begin(), m_InspectorTargets.end(),
+                           [](Entity target) { return target.HasComponent<T>(); })
+            || !ImGui::MenuItem(entryName.c_str()))
+            return;
+
+        auto group = CreateScope<EditorCommandGroup>();
+        group->Description = "Add " + entryName;
+        for (Entity target : m_InspectorTargets)
         {
-            if (ImGui::MenuItem(entryName.c_str()))
-            {
-                entity.AddComponent<T>();
-                if (m_CommandHistory)
-                    m_CommandHistory->Execute(ComponentPresenceCommand::Capture<T>(m_Context, entity, true));
-                ImGui::CloseCurrentPopup();
-            }
+            if (target.HasComponent<T>())
+                continue;
+            target.AddComponent<T>();
+            if (m_CommandHistory)
+                group->Add(ComponentPresenceCommand::Capture<T>(m_Context, target, true));
         }
+        if (m_CommandHistory)
+            m_CommandHistory->Execute(std::move(group));
+        ImGui::CloseCurrentPopup();
     }
 
 }

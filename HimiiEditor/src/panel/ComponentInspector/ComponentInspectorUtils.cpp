@@ -16,6 +16,7 @@ namespace Himii
             displayName = displayNameStorage.c_str();
         }
 
+        SetNextInspectorAsset(textureHandle);
         DrawObjectReferenceField(
             label, displayName, textureHandle != 0, texture,
             [&]()

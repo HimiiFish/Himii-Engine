@@ -57,6 +57,7 @@ namespace Himii
         AssetHandle &materialHandle = component.MaterialAssetHandles[materialIndex];
         const std::string materialDisplayName =
                 ResolveAssetDisplayName(materialHandle, "None (drag .hmaterial)");
+        SetNextInspectorAsset(materialHandle);
         DrawObjectReferenceField(
                 slotLabel.c_str(), materialDisplayName.c_str(), materialHandle != 0, nullptr,
                 [&]() { materialHandle = 0; },
@@ -100,6 +101,7 @@ namespace Himii
             else
                 slotLabel = "Slot " + std::to_string(materialIndex);
 
+            SetNextInspectorPropertyKey("Material " + std::to_string(materialIndex));
             DrawMaterialSlot(drawContext, component, materialIndex, slotLabel);
         }
     }
@@ -127,6 +129,8 @@ namespace Himii
                                 NormalizeMeshComponentMaterialSlots(component);
                             });
 
+                    if (IsInspectorPropertyMixed("Source"))
+                        return;
                     if (component.Source == MeshComponent::MeshSource::Builtin)
                     {
                         const char *meshTypeStrings[] = {"Cube", "Plane", "Sphere", "Capsule"};
@@ -151,6 +155,7 @@ namespace Himii
                                 && assetManager->HasCachedAssetLoadFailure(component.MeshAssetHandle);
                         const std::string meshDisplayName =
                                 ResolveAssetDisplayName(component.MeshAssetHandle, "None (drag .hmesh)");
+                        SetNextInspectorAsset(component.MeshAssetHandle);
                         DrawObjectReferenceField(
                                 "Mesh", meshDisplayName.c_str(), hasMeshReference && !meshNeedsReimport,
                                 nullptr,
@@ -176,7 +181,8 @@ namespace Himii
                         }
                     }
 
-                    DrawMeshMaterialSlots(drawContext, component);
+                    if (component.Source == MeshComponent::MeshSource::Builtin || !IsInspectorPropertyMixed("Mesh"))
+                        DrawMeshMaterialSlots(drawContext, component);
                 },
                 [&]() { drawContext.entity.RemoveComponent<MeshComponent>(); });
     }

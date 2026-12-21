@@ -973,8 +973,15 @@ namespace Himii
         }
     }
 
+    void ContentBrowserPanel::RevealAsset(const std::filesystem::path& path)
+    {
+        m_PendingReveal = path.lexically_normal();
+    }
+
     void ContentBrowserPanel::OnImGuiRender()
     {
+        if (!m_PendingReveal.empty())
+            ImGui::SetNextWindowFocus();
         const bool visible = ImGui::Begin("Content Browser");
         m_HasFocus = visible && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
         if (!visible || !Project::GetActive())
@@ -990,6 +997,17 @@ namespace Himii
             m_RefreshPreviews = false;
         }
         std::error_code error;
+        if (!m_PendingReveal.empty())
+        {
+            if (IsPathInsideAssetsDirectory(m_PendingReveal) && std::filesystem::is_regular_file(m_PendingReveal, error))
+            {
+                Navigate(m_PendingReveal.parent_path());
+                m_Selection = {m_PendingReveal};
+                m_SelectionAnchor = m_PendingReveal;
+                m_ScrollToSelectedItem = true;
+            }
+            m_PendingReveal.clear();
+        }
         if (!std::filesystem::is_directory(m_CurrentDirectory, error))
             Navigate(m_BaseDirectory);
         if (auto manager = ResourceSystem::GetAssetManager())

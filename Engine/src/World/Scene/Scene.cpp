@@ -368,31 +368,122 @@ namespace Himii
         SceneRenderer::RenderWorld(*this, camera);
     }
 
-    template<typename Component>
-    static void CopyComponent(entt::registry &dst, entt::registry &src,
-                              const std::unordered_map<UUID, entt::entity> &enttMap)
+    namespace
     {
-        auto view = src.view<Component>();
-        for (auto e: view)
-        {
-            UUID uuid = src.get<IDComponent>(e).ID;
-            // Find target entity by UUID
-            if (enttMap.find(uuid) == enttMap.end())
-                continue;
+        static_assert(entt::type_list_unique_t<SceneInternal::RegisteredComponents>::size
+                              == SceneInternal::RegisteredComponents::size,
+                      "同一组件只能登记一种复制方式。");
 
-            entt::entity dstEnttID = enttMap.at(uuid);
-            if constexpr (std::is_same_v<Component, TransformComponent>)
+        void ResetRuntimeState(TransformComponent &component)
+        {
+            component.WorldTransformDirty = true;
+            component.CachedWorldTransform = glm::mat4(1.0f);
+        }
+
+        void ResetRuntimeState(RectTransformComponent &component)
+        {
+            component.WorldTransformDirty = true;
+            component.CachedWorldTransform = glm::mat4(1.0f);
+            component.ResolvedSize = component.SizeDelta;
+        }
+
+        void ResetRuntimeState(NativeScriptComponent &component)
+        {
+            // 保留脚本工厂，实例由目标场景创建和销毁。
+            component.Instance = nullptr;
+        }
+
+        void ResetRuntimeState(Rigidbody2DComponent &component)
+        {
+            component.RuntimeBody = nullptr;
+        }
+
+        void ResetRuntimeState(BoxCollider2DComponent &component)
+        {
+            component.RuntimeFixture = nullptr;
+        }
+
+        void ResetRuntimeState(CircleCollider2DComponent &component)
+        {
+            component.RuntimeFixture = nullptr;
+        }
+
+        void ResetRuntimeState(SpriteAnimationComponent &component)
+        {
+            component.Timer = 0.0f;
+            component.CurrentFrame = 0;
+            component.PlaybackDirection = 1;
+        }
+
+        void ResetRuntimeState(ParticleEmitterComponent &component)
+        {
+            component.EmissionAccumulator = 0.0f;
+        }
+
+        void ResetRuntimeState(UIButtonComponent &component)
+        {
+            component.IsPointerInside = false;
+            component.IsPressed = false;
+            component.WasClickedThisFrame = false;
+        }
+
+        void ResetRuntimeState(SoundPlayerComponent &component)
+        {
+            component.RuntimeVoiceHandle = AudioEngine::InvalidVoiceHandle;
+            component.RuntimePaused = false;
+        }
+
+        template<typename Component>
+        Component CopyComponentState(const Component &source)
+        {
+            Component copy(source);
+            if constexpr (entt::type_list_contains_v<SceneInternal::StatefulComponents, Component>)
+                ResetRuntimeState(copy);
+            return copy;
+        }
+
+        template<typename Component>
+        void CopyComponentStorage(entt::registry &destination, const entt::registry &source,
+                                  const std::unordered_map<UUID, entt::entity> &destinations)
+        {
+            auto view = source.view<const Component, const IDComponent>();
+            for (auto handle : view)
             {
-                if (dst.all_of<RectTransformComponent>(dstEnttID))
-                    continue;
+                const auto target = destinations.at(view.template get<const IDComponent>(handle).ID);
+                destination.emplace_or_replace<Component>(
+                        target, CopyComponentState(view.template get<const Component>(handle)));
             }
-            else if constexpr (std::is_same_v<Component, RectTransformComponent>)
+        }
+
+        template<typename... Components>
+        void CopySceneComponents(entt::type_list<Components...>, entt::registry &destination,
+                                 const entt::registry &source, const std::unordered_map<UUID, entt::entity> &destinations)
+        {
+            (CopyComponentStorage<Components>(destination, source, destinations), ...);
+
+            // 直接写入 EnTT 的组件会绕过 Entity 的编译期检查。
+            for (const auto &[identifier, storage] : source.storage())
             {
-                if (dst.all_of<TransformComponent>(dstEnttID))
+                if (storage.empty())
                     continue;
+                const auto *copied = destination.storage(identifier);
+                if (!copied || copied->size() < storage.size())
+                    HIMII_CORE_ERROR("Scene copy omitted instances of {0}: copied {1} of {2}.",
+                                     storage.type().name(), copied ? copied->size() : 0, storage.size());
             }
-            auto &component = src.get<Component>(e);
-            dst.emplace_or_replace<Component>(dstEnttID, component);
+        }
+
+        template<typename Component>
+        void DuplicateComponent(Entity source, Entity destination)
+        {
+            if (source.HasComponent<Component>())
+                destination.AddOrReplaceComponent<Component>(CopyComponentState(source.GetComponent<Component>()));
+        }
+
+        template<typename... Components>
+        void DuplicateComponents(entt::type_list<Components...>, Entity source, Entity destination)
+        {
+            (DuplicateComponent<Components>(source, destination), ...);
         }
     }
 
@@ -405,46 +496,18 @@ namespace Himii
 
         newScene->m_SkyboxTexture = other->m_SkyboxTexture;
 
-        auto &srcSceneRegistry = other->m_Registry;
-        auto &dstSceneRegistry = newScene->m_Registry;
-        std::unordered_map<UUID, entt::entity> enttMap;
-
-        auto idView = srcSceneRegistry.view<IDComponent>();
-        for (auto e: idView)
+        auto &source = other->m_Registry;
+        for (auto handle : source.view<IDComponent>())
         {
-            UUID uuid = srcSceneRegistry.get<IDComponent>(e).ID;
-            const auto &name = srcSceneRegistry.get<TagComponent>(e).Tag;
-            const bool isUserInterfaceEntity = srcSceneRegistry.all_of<RectTransformComponent>(e);
-            Entity newEntity = isUserInterfaceEntity ? newScene->CreateUIEntityWithUUID(uuid, name)
-                                                     : newScene->CreateEntityWithUUID(uuid, name);
-            enttMap[uuid] = (entt::entity)newEntity;
+            const UUID identifier = source.get<IDComponent>(handle).ID;
+            const auto &name = source.get<TagComponent>(handle).Tag;
+            if (source.all_of<RectTransformComponent>(handle))
+                newScene->CreateUIEntityWithUUID(identifier, name);
+            else
+                newScene->CreateEntityWithUUID(identifier, name);
         }
 
-        // Copy components
-        CopyComponent<TransformComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
-        CopyComponent<SpriteRendererComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
-        CopyComponent<CircleRendererComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
-        CopyComponent<CameraComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
-        CopyComponent<ScriptComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
-        CopyComponent<NativeScriptComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
-        CopyComponent<Rigidbody2DComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
-        CopyComponent<BoxCollider2DComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
-        CopyComponent<CircleCollider2DComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
-        CopyComponent<SpriteAnimationComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
-        CopyComponent<MeshComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
-        CopyComponent<LightComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
-        CopyComponent<EnvironmentComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
-        CopyComponent<TilemapComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
-        CopyComponent<TilemapCollider2DComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
-        CopyComponent<ParticleEmitterComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
-        //UI
-        CopyComponent<RelationshipComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
-        CopyComponent<RectTransformComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
-        CopyComponent<CanvasComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
-        CopyComponent<UIImageComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
-        CopyComponent<UITextComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
-        CopyComponent<UIButtonComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
-        CopyComponent<SoundPlayerComponent>(dstSceneRegistry, srcSceneRegistry, enttMap);
+        CopySceneComponents(SceneInternal::SceneComponents{}, newScene->m_Registry, source, newScene->m_EntityMap);
 
         newScene->RebuildHierarchyCache();
 
@@ -457,76 +520,7 @@ namespace Himii
         const bool isUserInterfaceEntity = entity.HasComponent<RectTransformComponent>();
         Entity newEntity = isUserInterfaceEntity ? CreateUIEntity(name) : CreateEntity(name);
 
-        if (!isUserInterfaceEntity && entity.HasComponent<TransformComponent>())
-            newEntity.GetComponent<TransformComponent>() = entity.GetComponent<TransformComponent>();
-
-        if (entity.HasComponent<SpriteRendererComponent>())
-            newEntity.AddComponent<SpriteRendererComponent>(entity.GetComponent<SpriteRendererComponent>());
-
-        if (entity.HasComponent<CircleRendererComponent>())
-            newEntity.AddComponent<CircleRendererComponent>(entity.GetComponent<CircleRendererComponent>());
-
-        if (entity.HasComponent<CameraComponent>())
-            newEntity.AddComponent<CameraComponent>(entity.GetComponent<CameraComponent>());
-
-        if (entity.HasComponent<NativeScriptComponent>())
-            newEntity.AddComponent<NativeScriptComponent>(entity.GetComponent<NativeScriptComponent>());
-
-        if (entity.HasComponent<ScriptComponent>())
-            newEntity.AddComponent<ScriptComponent>(entity.GetComponent<ScriptComponent>());
-
-        if (entity.HasComponent<Rigidbody2DComponent>())
-            newEntity.AddComponent<Rigidbody2DComponent>(entity.GetComponent<Rigidbody2DComponent>());
-
-        if (entity.HasComponent<BoxCollider2DComponent>())
-            newEntity.AddComponent<BoxCollider2DComponent>(entity.GetComponent<BoxCollider2DComponent>());
-
-        if (entity.HasComponent<CircleCollider2DComponent>())
-            newEntity.AddComponent<CircleCollider2DComponent>(entity.GetComponent<CircleCollider2DComponent>());
-
-        if (entity.HasComponent<SpriteAnimationComponent>())
-            newEntity.AddComponent<SpriteAnimationComponent>(entity.GetComponent<SpriteAnimationComponent>());
-
-        if (entity.HasComponent<MeshComponent>())
-            newEntity.AddComponent<MeshComponent>(entity.GetComponent<MeshComponent>());
-
-        if (entity.HasComponent<LightComponent>())
-            newEntity.AddComponent<LightComponent>(entity.GetComponent<LightComponent>());
-
-        if (entity.HasComponent<EnvironmentComponent>())
-            newEntity.AddComponent<EnvironmentComponent>(entity.GetComponent<EnvironmentComponent>());
-
-        if (entity.HasComponent<TilemapComponent>())
-            newEntity.AddComponent<TilemapComponent>(entity.GetComponent<TilemapComponent>());
-        if (entity.HasComponent<TilemapCollider2DComponent>())
-            newEntity.AddComponent<TilemapCollider2DComponent>(
-                    entity.GetComponent<TilemapCollider2DComponent>());
-        if (entity.HasComponent<ParticleEmitterComponent>())
-            newEntity.AddComponent<ParticleEmitterComponent>(entity.GetComponent<ParticleEmitterComponent>());
-
-        if (isUserInterfaceEntity && entity.HasComponent<RectTransformComponent>())
-            newEntity.GetComponent<RectTransformComponent>() = entity.GetComponent<RectTransformComponent>();
-        if (entity.HasComponent<CanvasComponent>())
-            newEntity.AddComponent<CanvasComponent>(entity.GetComponent<CanvasComponent>());
-        if (entity.HasComponent<UIImageComponent>())
-            newEntity.AddComponent<UIImageComponent>(entity.GetComponent<UIImageComponent>());
-        if (entity.HasComponent<UITextComponent>())
-            newEntity.AddComponent<UITextComponent>(entity.GetComponent<UITextComponent>());
-        if (entity.HasComponent<UIButtonComponent>())
-        {
-            UIButtonComponent copiedButton = entity.GetComponent<UIButtonComponent>();
-            copiedButton.IsPointerInside = false;
-            copiedButton.IsPressed = false;
-            copiedButton.WasClickedThisFrame = false;
-            newEntity.AddComponent<UIButtonComponent>(copiedButton);
-        }
-        if (entity.HasComponent<SoundPlayerComponent>())
-        {
-            SoundPlayerComponent copiedSoundPlayer = entity.GetComponent<SoundPlayerComponent>();
-            copiedSoundPlayer.RuntimeVoiceHandle = AudioEngine::InvalidVoiceHandle;
-            copiedSoundPlayer.RuntimePaused = false;
-            newEntity.AddComponent<SoundPlayerComponent>(copiedSoundPlayer);
-        }
+        DuplicateComponents(SceneInternal::EntityComponents{}, entity, newEntity);
 
         return newEntity;
     }
@@ -587,12 +581,7 @@ namespace Himii
         return {};
     }
 
-    template<typename T>
-    void Scene::OnComponentAdded(Entity emtity, T &component)
-    {
-    }
-    template<>
-    void Scene::OnComponentAdded<CameraComponent>(Entity entity, CameraComponent &component)
+    void Scene::OnComponentAdded(Entity entity, CameraComponent &component)
     {
         if (m_ViewportWidth > 0 && m_ViewportHeight > 0)
         {
@@ -600,128 +589,37 @@ namespace Himii
         }
     }
 
-    template<>
-    void Scene::OnComponentAdded<IDComponent>(Entity entity, IDComponent &component)
-    {
-    }
-
-    template<>
-    void Scene::OnComponentAdded<TransformComponent>(Entity entity, TransformComponent &component)
-    {
-        (void)entity;
-        (void)component;
-    }
-
-    template<>
-    void Scene::OnComponentAdded<SpriteRendererComponent>(Entity entity, SpriteRendererComponent &component)
-    {
-    }
-
-    template<>
-    void Scene::OnComponentAdded<CircleRendererComponent>(Entity entity, CircleRendererComponent &component)
-    {
-    }
-
-    template<>
-    void Scene::OnComponentAdded<ScriptComponent>(Entity entity, ScriptComponent &component)
-    {
-    }
-
-    template<>
-    void Scene::OnComponentAdded<TagComponent>(Entity entity, TagComponent &component)
-    {
-    }
-
-    template<>
-    void Scene::OnComponentAdded<NativeScriptComponent>(Entity entity, NativeScriptComponent &component)
-    {
-    }
-
-    template<>
-    void Scene::OnComponentAdded<Rigidbody2DComponent>(Entity entity, Rigidbody2DComponent &component)
-    {
-    }
-
-    template<>
-    void Scene::OnComponentAdded<BoxCollider2DComponent>(Entity entity, BoxCollider2DComponent &component)
-    {
-    }
-
-    template<>
-    void Scene::OnComponentAdded<CircleCollider2DComponent>(Entity entity, CircleCollider2DComponent &component)
-    {
-    }
-
-    template<>
-    void Scene::OnComponentAdded<SpriteAnimationComponent>(Entity entity, SpriteAnimationComponent &component)
+    void Scene::OnComponentAdded(Entity entity, SpriteAnimationComponent &component)
     {
         if (!entity.HasComponent<SpriteRendererComponent>())
             HIMII_CORE_WARNING("Entity '{0}' has Sprite Animation but no Sprite Renderer.",
                             entity.GetName());
     }
 
-    template<>
-    void Scene::OnComponentAdded<MeshComponent>(Entity entity, MeshComponent &component)
+    void Scene::OnComponentAdded(Entity entity, MeshComponent &component)
     {
         (void)entity;
         NormalizeMeshComponentMaterialSlots(component);
     }
 
-    template<>
-    void Scene::OnComponentAdded<TilemapComponent>(Entity entity, TilemapComponent &component)
-    {
-    }
-    template<>
-    void Scene::OnComponentAdded<TilemapCollider2DComponent>(Entity entity,
-                                                             TilemapCollider2DComponent& component)
-    {
-    }
-    template<>
-    void Scene::OnComponentAdded<ParticleEmitterComponent>(Entity entity, ParticleEmitterComponent &component)
-    {
-    }
-    template<>
-    void Scene::OnComponentAdded<RectTransformComponent>(
-            Entity entity, RectTransformComponent &component)
-    {
-        (void)entity;
-        (void)component;
-    }
-    template<>
-    void Scene::OnComponentAdded<UIImageComponent>(Entity entity, UIImageComponent &component)
-    {
-    }
-    template<>
-    void Scene::OnComponentAdded<UITextComponent>(Entity entity, UITextComponent &component)
+    void Scene::OnComponentAdded(Entity entity, UITextComponent &component)
     {
         if (!component.FontAsset)
             component.FontAsset = Font::GetDefault();
     }
-    template<>
-    void Scene::OnComponentAdded<UIButtonComponent>(Entity entity, UIButtonComponent &component)
-    {
-        (void)entity;
-        (void)component;
-    }
-    template<>
-    void Scene::OnComponentAdded<SoundPlayerComponent>(Entity entity, SoundPlayerComponent &component)
+
+    void Scene::OnComponentAdded(Entity entity, SoundPlayerComponent &component)
     {
         (void)entity;
         component.RuntimeVoiceHandle = AudioEngine::InvalidVoiceHandle;
         component.RuntimePaused = false;
         SoundPlayerUtility::ResolveSoundAsset(component);
     }
-    template<>
-    void Scene::OnComponentAdded<CanvasComponent>(Entity entity, CanvasComponent &component)
+
+    void Scene::OnComponentAdded(Entity entity, CanvasComponent &component)
     {
         (void)component;
         SyncCanvasReferenceResolutionToTransform(entity);
-    }
-    template<>
-    void Scene::OnComponentAdded<RelationshipComponent>(Entity entity, RelationshipComponent &component)
-    {
-        (void)entity;
-        (void)component;
     }
 
 } // namespace Himii

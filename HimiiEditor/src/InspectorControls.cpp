@@ -70,27 +70,126 @@ namespace Himii
             ImGui::SetTooltip("%s", tooltipText);
     }
 
-    void DrawPropertyRow(const char* label, const std::function<void()>& drawValueColumn,
-                         const char* tooltipText, bool showResetButton,
-                         const std::function<void()>& onReset)
+    static InspectorPropertyState* currentProperties = nullptr;
+    static std::string currentKey;
+
+    void DrawInspectorProperties(InspectorPropertyState& state, const std::function<void()>& draw)
     {
-        ImGui::PushID(label);
+        auto* previous = currentProperties;
+        currentProperties = &state;
+        draw();
+        currentProperties = previous;
+    }
+
+    void SetNextInspectorPropertyKey(const std::string& key)
+    {
+        if (currentProperties)
+            currentProperties->NextKey = key;
+    }
+
+    static bool IsMixed(unsigned mask = ~0u)
+    {
+        if (!currentProperties)
+            return false;
+        auto iterator = currentProperties->Mixed.find(currentKey);
+        return iterator != currentProperties->Mixed.end() && (iterator->second & mask);
+    }
+
+    bool IsInspectorPropertyMixed(const std::string& key)
+    {
+        return currentProperties && currentProperties->Mixed.count(key) != 0;
+    }
+
+    static void RecordAssignment(unsigned mask = ~0u)
+    {
+        if (currentProperties)
+            currentProperties->Assigned[currentKey] |= mask;
+    }
+
+    void RecordInspectorAssignment()
+    {
+        RecordAssignment();
+    }
+
+    static const char* NumberFormat(const char* identifier, const char* format, unsigned mask = ~0u)
+    {
+        return IsMixed(mask) && ImGui::GetActiveID() != ImGui::GetID(identifier) ? "—" : format;
+    }
+
+    static void DrawPropertyRowWithLabel(const char* label, const std::function<void()>& drawValueColumn,
+                                         const char* tooltipText, bool showResetButton,
+                                         const std::function<void()>& onReset,
+                                         const std::function<void(float)>& drawLabel = {})
+    {
+        currentKey = label;
+        if (currentProperties && !currentProperties->NextKey.empty())
+        {
+            currentKey.swap(currentProperties->NextKey);
+            currentProperties->NextKey.clear();
+        }
+        if (currentProperties && !currentProperties->Filter.empty()
+            && !ImStristr(label, nullptr, currentProperties->Filter.c_str(), nullptr)
+            && !ImStristr(currentKey.c_str(), nullptr, currentProperties->Filter.c_str(), nullptr))
+            return;
+
+        float* preference = currentProperties ? currentProperties->LabelWidth : nullptr;
+        const float maximum = std::max(54.0f, ImGui::GetContentRegionAvail().x - 160.0f);
+        const float width = preference ? std::clamp(*preference, 54.0f, maximum) : InspectorLabelColumnWidth;
+        ImGui::PushID(currentKey.c_str());
         if (ImGui::BeginTable("##PropertyRow", 3,
                               ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp))
         {
-            ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed, InspectorLabelColumnWidth);
+            ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed, width);
             ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
             ImGui::TableSetupColumn("Reset", ImGuiTableColumnFlags_WidthFixed, InspectorResetColumnWidth);
             ImGui::TableNextColumn();
-            ImGui::TextUnformatted(label);
+            const ImVec2 start = ImGui::GetCursorScreenPos();
+            const float available = ImGui::GetContentRegionAvail().x;
+            const float labelWidth = std::max(1.0f, available - (preference ? 5.0f : 0.0f));
+            if (drawLabel && preference)
+                drawLabel(labelWidth);
+            else
+            {
+                ImGui::AlignTextToFramePadding();
+                if (IsMixed())
+                    ImGui::Text("—  %s", label);
+                else
+                    ImGui::TextUnformatted(label);
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+            {
+                if (IsMixed())
+                    ImGui::SetTooltip("%s  (multiple values)", label);
+                else if (ImGui::CalcTextSize(label).x > labelWidth)
+                    ImGui::SetTooltip("%s", label);
+            }
+            if (preference)
+            {
+                ImGui::SetCursorScreenPos(ImVec2(start.x + labelWidth, start.y));
+                ImGui::InvisibleButton("##ColumnDivider", ImVec2(7.0f, ImGui::GetFrameHeight()));
+                if (ImGui::IsItemActive() || ImGui::IsItemHovered())
+                {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                    const float edge = start.x + available + ImGui::GetStyle().CellPadding.x;
+                    ImGui::GetWindowDrawList()->AddLine(ImVec2(edge, start.y),
+                            ImVec2(edge, start.y + ImGui::GetFrameHeight()), ImGui::GetColorU32(ImGuiCol_CheckMark), 2);
+                    if (ImGui::IsItemActive())
+                        *preference = std::clamp(width + ImGui::GetIO().MouseDelta.x, 54.0f, maximum);
+                    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+                        *preference = InspectorLabelColumnWidth;
+                }
+            }
             ImGui::TableNextColumn();
             drawValueColumn();
             ImGui::TableNextColumn();
-            if (showResetButton && onReset)
+            if ((showResetButton || IsMixed()) && onReset)
             {
                 ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2.0f, 2.0f));
                 if (ImGui::SmallButton("↺"))
+                {
+                    RecordAssignment();
                     onReset();
+                }
                 ImGui::PopStyleVar();
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                     ImGui::SetTooltip("Reset");
@@ -101,17 +200,54 @@ namespace Himii
         ImGui::PopID();
     }
 
+    void DrawPropertyRow(const char* label, const std::function<void()>& drawValueColumn,
+                         const char* tooltipText, bool showResetButton, const std::function<void()>& onReset)
+    {
+        DrawPropertyRowWithLabel(label, drawValueColumn, tooltipText, showResetButton, onReset);
+    }
+
+    template<typename Value>
+    static void DrawNumberLabel(const char* label, float width, Value& value, float speed, Value minimum, Value maximum)
+    {
+        const bool typing = ImGui::TempInputIsActive(ImGui::GetID("##DragLabel"));
+        if (!typing)
+        {
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(0, 0, 0, 0));
+            ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, IM_COL32(0, 0, 0, 0));
+            ImGui::PushStyleColor(ImGuiCol_FrameBgActive, IM_COL32(0, 0, 0, 0));
+            ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0, 0, 0, 0));
+        }
+        ImGui::SetNextItemWidth(width);
+        const auto type = std::is_same_v<Value, float> ? ImGuiDataType_Float : ImGuiDataType_S32;
+        if (ImGui::DragScalar("##DragLabel", type, &value, speed, &minimum, &maximum))
+            RecordAssignment();
+        if (typing)
+            return;
+        ImGui::PopStyleColor(4);
+        const bool hovered = ImGui::IsItemHovered() || ImGui::IsItemActive();
+        if (hovered)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+        const ImVec2 start = ImGui::GetItemRectMin();
+        const ImVec2 end = ImGui::GetItemRectMax();
+        auto* drawing = ImGui::GetWindowDrawList();
+        drawing->PushClipRect(start, end, true);
+        const std::string text = IsMixed() ? std::string("—  ") + label : label;
+        drawing->AddText(ImVec2(start.x, start.y + ImGui::GetStyle().FramePadding.y),
+                         ImGui::GetColorU32(hovered ? ImGuiCol_CheckMark : ImGuiCol_Text), text.c_str());
+        drawing->PopClipRect();
+    }
+
     void DrawFloatControl(const std::string& label, float& value, float speed, float minimum, float maximum,
                           const std::function<void()>& onEditBegin,
                           const std::function<void()>& onEditEnd, bool enableRowReset, float resetValue)
     {
         const bool showReset = enableRowReset && !IsFloatNear(value, resetValue);
-        DrawPropertyRow(
+        DrawPropertyRowWithLabel(
             label.c_str(),
             [&]()
             {
                 ImGui::PushItemWidth(-1.0f);
-                ImGui::DragFloat("##Value", &value, speed, minimum, maximum);
+                ImGui::DragFloat("##Value", &value, speed, minimum, maximum, NumberFormat("##Value", "%.3f"));
                 ImGui::PopItemWidth();
                 if (ImGui::IsItemActivated() && onEditBegin)
                     onEditBegin();
@@ -124,6 +260,14 @@ namespace Himii
                 value = resetValue;
                 if (onEditEnd)
                     onEditEnd();
+            },
+            [&](float width)
+            {
+                DrawNumberLabel(label.c_str(), width, value, speed, minimum, maximum);
+                if (ImGui::IsItemActivated() && onEditBegin)
+                    onEditBegin();
+                if (ImGui::IsItemDeactivatedAfterEdit() && onEditEnd)
+                    onEditEnd();
             });
     }
 
@@ -131,18 +275,19 @@ namespace Himii
                         bool enableRowReset, int resetValue)
     {
         const bool showReset = enableRowReset && value != resetValue;
-        DrawPropertyRow(
+        DrawPropertyRowWithLabel(
             label,
             [&]()
             {
                 ImGui::PushItemWidth(-1.0f);
                 if (minimum != 0 || maximum != 0)
-                    ImGui::DragInt("##Value", &value, speed, minimum, maximum);
+                    ImGui::DragInt("##Value", &value, speed, minimum, maximum, NumberFormat("##Value", "%d"));
                 else
-                    ImGui::DragInt("##Value", &value, speed);
+                    ImGui::DragInt("##Value", &value, speed, 0, 0, NumberFormat("##Value", "%d"));
                 ImGui::PopItemWidth();
             },
-            nullptr, showReset, [&]() { value = resetValue; });
+            nullptr, showReset, [&]() { value = resetValue; },
+            [&](float width) { DrawNumberLabel(label, width, value, speed, minimum, maximum); });
     }
 
     void DrawColorControl(const std::string& label, glm::vec4& value, const glm::vec4& resetValue)
@@ -188,6 +333,7 @@ namespace Himii
                     {
                         if (onEditBegin)
                             onEditBegin();
+                        RecordAssignment(1u << (axisLabel[0] - 'X'));
                         axisValue = resetValue;
                         if (onEditEnd)
                             onEditEnd();
@@ -197,7 +343,10 @@ namespace Himii
                     ImGui::SameLine();
                     ImGui::SetNextItemWidth(widthEach);
                     std::string inputIdentifier = std::string("##") + axisLabel;
-                    ImGui::DragFloat(inputIdentifier.c_str(), &axisValue, 0.1f, 0.0f, 0.0f, "%.2f");
+                    const unsigned mask = 1u << (axisLabel[0] - 'X');
+                    if (ImGui::DragFloat(inputIdentifier.c_str(), &axisValue, 0.1f, 0.0f, 0.0f,
+                                         NumberFormat(inputIdentifier.c_str(), "%.2f", mask)))
+                        RecordAssignment(mask);
                     if (ImGui::IsItemActivated() && onEditBegin)
                         onEditBegin();
                     if (ImGui::IsItemDeactivatedAfterEdit() && onEditEnd)
@@ -252,6 +401,7 @@ namespace Himii
                     {
                         if (onEditBegin)
                             onEditBegin();
+                        RecordAssignment(1u << (axisLabel[0] - 'X'));
                         axisValue = resetValue;
                         if (onEditEnd)
                             onEditEnd();
@@ -261,7 +411,10 @@ namespace Himii
                     ImGui::SameLine();
                     ImGui::SetNextItemWidth(widthEach);
                     std::string inputIdentifier = std::string("##") + axisLabel;
-                    ImGui::DragFloat(inputIdentifier.c_str(), &axisValue, 0.1f, 0.0f, 0.0f, "%.2f");
+                    const unsigned mask = 1u << (axisLabel[0] - 'X');
+                    if (ImGui::DragFloat(inputIdentifier.c_str(), &axisValue, 0.1f, 0.0f, 0.0f,
+                                         NumberFormat(inputIdentifier.c_str(), "%.2f", mask)))
+                        RecordAssignment(mask);
                     if (ImGui::IsItemActivated() && onEditBegin)
                         onEditBegin();
                     if (ImGui::IsItemDeactivatedAfterEdit() && onEditEnd)
@@ -301,6 +454,7 @@ namespace Himii
                 ImGui::PopItemWidth();
                 if (ImGui::IsItemDeactivatedAfterEdit())
                 {
+                    RecordAssignment();
                     value = buffer;
                     if (onEdited)
                         onEdited();
@@ -320,7 +474,12 @@ namespace Himii
     {
         const bool showReset = enableRowReset && value != resetValue;
         DrawPropertyRow(
-            label.c_str(), [&]() { ImGui::Checkbox("##Value", &value); }, nullptr, showReset,
+            label.c_str(), [&]()
+            {
+                ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, IsMixed());
+                ImGui::Checkbox("##Value", &value);
+                ImGui::PopItemFlag();
+            }, nullptr, showReset,
             [&]() { value = resetValue; });
     }
 
@@ -338,13 +497,14 @@ namespace Himii
                                           ? labels[currentIndex]
                                           : "None";
                 ImGui::PushItemWidth(-1.0f);
-                if (ImGui::BeginCombo("##EnumCombo", preview))
+                if (ImGui::BeginCombo("##EnumCombo", IsMixed() ? "—" : preview))
                 {
                     for (int index = 0; index < labelCount; ++index)
                     {
                         const bool isSelected = index == currentIndex;
                         if (ImGui::Selectable(labels[index], isSelected))
                         {
+                            RecordAssignment();
                             currentIndex = index;
                             onSelectionChanged(index);
                         }
@@ -485,10 +645,25 @@ namespace Himii
             [&]()
             {
                 ImGui::PushItemWidth(-1.0f);
-                if (minimum != 0.0f || maximum != 0.0f)
-                    ImGui::DragFloat2("##Value", &value.x, speed, minimum, maximum);
+                if (currentProperties)
+                {
+                    const float width = (ImGui::CalcItemWidth() - ImGui::GetStyle().ItemInnerSpacing.x) * 0.5f;
+                    ImGui::BeginGroup();
+                    for (int axis = 0; axis < 2; ++axis)
+                    {
+                        if (axis)
+                            ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+                        ImGui::PushID(axis);
+                        ImGui::SetNextItemWidth(std::max(1.0f, width));
+                        if (ImGui::DragFloat("##Value", &value[axis], speed, minimum, maximum,
+                                             NumberFormat("##Value", "%.3f", 1u << axis)))
+                            RecordAssignment(1u << axis);
+                        ImGui::PopID();
+                    }
+                    ImGui::EndGroup();
+                }
                 else
-                    ImGui::DragFloat2("##Value", &value.x, speed);
+                    ImGui::DragFloat2("##Value", &value.x, speed, minimum, maximum);
                 ImGui::PopItemWidth();
                 if (onEdited && ImGui::IsItemDeactivatedAfterEdit())
                     onEdited();
@@ -580,7 +755,8 @@ namespace Himii
     void DrawInspectorSectionHeader(const char* title, const char* tooltipText)
     {
         ImGui::Spacing();
-        ImGui::SeparatorText(title);
+        if (!currentProperties || currentProperties->Filter.empty())
+            ImGui::SeparatorText(title);
         DrawInspectorTooltipIfHovered(tooltipText);
     }
 
@@ -857,24 +1033,71 @@ namespace Himii
         return true;
     }
 
+    void SetNextInspectorAsset(AssetHandle handle)
+    {
+        if (currentProperties)
+            currentProperties->NextAsset = handle;
+    }
+
     void DrawObjectReferenceField(const char* label, const char* objectDisplayName, bool hasReference,
                                   const Ref<Texture2D>& previewTexture,
                                   const std::function<void()>& onClear,
                                   const std::function<bool(const ImGuiPayload*)>& onAssignPayload,
                                   const std::function<void()>& onOpenEditor)
     {
-        const bool showReset = hasReference && static_cast<bool>(onClear);
+        const AssetHandle handle = currentProperties ? currentProperties->NextAsset : AssetHandle(0);
+        if (currentProperties)
+            currentProperties->NextAsset = 0;
+        const bool showReset = (hasReference || handle != 0) && static_cast<bool>(onClear);
         DrawPropertyRow(
             label,
             [&]()
             {
                 const float frameHeight = ImGui::GetFrameHeight();
                 const float itemSpacingX = ImGui::GetStyle().ItemSpacing.x;
-                const bool showPreview = previewTexture && previewTexture->GetRendererID() != 0;
-                const bool showOpenEditor = static_cast<bool>(onOpenEditor);
+                std::filesystem::path source;
+                bool failed = false;
+                const bool assigned = hasReference || handle != 0;
+                if (currentProperties && assigned && !IsMixed())
+                {
+                    auto manager = ResourceSystem::GetAssetManager();
+                    if (manager && manager->IsAssetHandleValid(handle))
+                    {
+                        const auto& registry = manager->GetAssetRegistry();
+                        auto entry = registry.find(handle);
+                        if (entry != registry.end())
+                        {
+                            source = Project::GetAssetFileSystemPath(entry->second.FilePath);
+                            failed = manager->HasCachedAssetLoadFailure(handle);
+                        }
+                    }
+                }
+                bool missing = currentProperties && assigned && !IsMixed() && source.empty();
+                if (!source.empty())
+                {
+                    // 文件可能在外部被删除，按引用定期刷新，避免每帧访问磁盘。
+                    ImGui::PushID(source.u8string().c_str());
+                    auto* storage = ImGui::GetStateStorage();
+                    const auto nextCheck = ImGui::GetID("NextCheck");
+                    const auto missingKey = ImGui::GetID("Missing");
+                    const float now = static_cast<float>(ImGui::GetTime());
+                    if (now >= storage->GetFloat(nextCheck))
+                    {
+                        std::error_code error;
+                        storage->SetBool(missingKey, !std::filesystem::is_regular_file(source, error));
+                        storage->SetFloat(nextCheck, now + 1.0f);
+                    }
+                    missing = storage->GetBool(missingKey);
+                    ImGui::PopID();
+                }
+                const bool reveal = !source.empty() && !missing && currentProperties->RevealAsset;
+                const bool showPreview = !IsMixed() && !missing && previewTexture && previewTexture->GetRendererID() != 0;
+                const bool showOpenEditor = !IsMixed() && !missing && !failed && assigned && onOpenEditor;
                 const float openEditorButtonWidth = showOpenEditor ? frameHeight : 0.0f;
 
                 float availableWidth = ImGui::GetContentRegionAvail().x;
+                if (reveal)
+                    availableWidth -= frameHeight + itemSpacingX;
                 if (showPreview)
                     availableWidth -= frameHeight + itemSpacingX;
                 if (showOpenEditor)
@@ -887,10 +1110,22 @@ namespace Himii
                 if (hasReference && objectDisplayName && objectDisplayName[0] != '\0')
                     nameText = objectDisplayName;
 
+                if (missing)
+                    nameText = "Missing asset";
+                else if (failed)
+                    nameText = "Load failed";
                 if (showPreview)
                 {
                     DrawEditorTextureImageFull(previewTexture->GetRendererID(),
                                                ImVec2(frameHeight, frameHeight));
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+                    {
+                        ImGui::BeginTooltip();
+                        const float scale = 160.0f / std::max(1u, std::max(previewTexture->GetWidth(), previewTexture->GetHeight()));
+                        DrawEditorTextureImageFull(previewTexture->GetRendererID(),
+                                ImVec2(previewTexture->GetWidth() * scale, previewTexture->GetHeight() * scale));
+                        ImGui::EndTooltip();
+                    }
                     ImGui::SameLine();
                 }
 
@@ -899,16 +1134,26 @@ namespace Himii
                                      ImGui::GetStyle().Colors[ImGuiCol_FrameBgHovered]);
                 ImGui::PushStyleColor(ImGuiCol_ButtonActive,
                                      ImGui::GetStyle().Colors[ImGuiCol_FrameBgActive]);
-                if (!hasReference)
+                if (missing || failed)
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.68f, 0.45f, 1.0f));
+                else if (!hasReference)
                     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
 
-                ImGui::Button(nameText, ImVec2(nameFieldWidth, frameHeight));
+                ImGui::Button(IsMixed() ? "—" : nameText, ImVec2(nameFieldWidth, frameHeight));
 
-                if (!hasReference)
+                if (!hasReference || missing || failed)
                     ImGui::PopStyleColor();
                 ImGui::PopStyleColor(3);
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) && !IsMixed())
+                {
+                    if (missing || failed)
+                        ImGui::SetTooltip("%s\n%s", missing ? "Missing asset" : "Could not load asset",
+                                          source.empty() ? "Assign another asset or clear this reference." : source.u8string().c_str());
+                    else if (!source.empty())
+                        ImGui::SetTooltip("%s", source.u8string().c_str());
+                }
 
-                if (ImGui::IsItemHovered() && onOpenEditor
+                if (ImGui::IsItemHovered() && showOpenEditor
                     && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
                 {
                     onOpenEditor();
@@ -919,12 +1164,26 @@ namespace Himii
                     if (const ImGuiPayload* payload =
                             ImGui::AcceptDragDropPayload("CONTENT_BROWSER_ITEM"))
                     {
-                        if (onAssignPayload)
-                            onAssignPayload(payload);
+                        if (onAssignPayload && onAssignPayload(payload))
+                            RecordAssignment();
                     }
                     ImGui::EndDragDropTarget();
                 }
 
+                if (reveal)
+                {
+                    ImGui::SameLine();
+                    if (ImGui::Button("##Reveal", ImVec2(frameHeight, frameHeight)))
+                        currentProperties->RevealAsset(source);
+                    const auto start = ImGui::GetItemRectMin();
+                    const auto color = ImGui::GetColorU32(ImGuiCol_Text);
+                    const float unit = frameHeight / 20.0f;
+                    auto* drawing = ImGui::GetWindowDrawList();
+                    drawing->AddCircle(ImVec2(start.x + 8 * unit, start.y + 8 * unit), 4.3f * unit, color, 16, 1.5f);
+                    drawing->AddLine(ImVec2(start.x + 11 * unit, start.y + 11 * unit),
+                                     ImVec2(start.x + 16 * unit, start.y + 16 * unit), color, 1.5f);
+                    DrawInspectorTooltipIfHovered("Show in Content Browser");
+                }
                 if (showOpenEditor)
                 {
                     ImGui::SameLine();

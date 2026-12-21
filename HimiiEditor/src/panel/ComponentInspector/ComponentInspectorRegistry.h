@@ -10,6 +10,7 @@ namespace Himii
 {
     struct ComponentInspectorEntry
     {
+        const std::type_info* type = nullptr;
         std::string componentTypeKey;
         std::string displayName;
         std::string iconKey;
@@ -35,8 +36,11 @@ namespace Himii
             int displayOrder,
             void (*drawInspectorUI)(ComponentInspectorDrawContext& drawContext))
         {
+            static_assert(SceneInternal::IsRegisteredComponent<ComponentType>,
+                          "请先在 Entity.h 中登记 Inspector 所使用的场景组件。");
             ComponentInspectorEntry entry;
             ComponentPresenceCommand::Register<ComponentType>(componentTypeKey);
+            entry.type = &typeid(ComponentType);
             entry.componentTypeKey = componentTypeKey;
             entry.displayName = displayName;
             entry.iconKey = iconKey;
@@ -49,6 +53,8 @@ namespace Himii
             m_IsSorted = false;
         }
 
+        /// 向允许添加该类型且尚未拥有它的目标粘贴组件。
+        bool PasteAsNew(ComponentInspectorDrawContext& drawContext, bool apply);
         void DrawAll(ComponentInspectorDrawContext& drawContext);
 
     private:

@@ -39,6 +39,7 @@ namespace Himii
                         tileMapDisplayName = iterator->second.FilePath.filename().string();
                 }
 
+                SetNextInspectorAsset(component.TileMapHandle);
                 DrawObjectReferenceField(
                     "Tile Map", tileMapDisplayName.c_str(), component.TileMapHandle != 0, nullptr,
                     [&]()
