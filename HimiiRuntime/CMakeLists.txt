@@ -1,5 +1,9 @@
 project(HimiiRuntime)
 
+file(REAL_PATH "${DOTNET_EXE}" dotnet_program)
+get_filename_component(dotnet_directory "${dotnet_program}" DIRECTORY)
+set(HIMII_DOTNET_ROOT "${dotnet_directory}" CACHE PATH "Target .NET 8 runtime installation")
+
 add_executable(HimiiRuntime src/RuntimeApp.cpp)
 
 target_compile_features(HimiiRuntime PUBLIC cxx_std_17)
@@ -23,6 +27,7 @@ add_dependencies(HimiiRuntime PackEngineResources ScriptCore_Build)
 
 add_custom_command(TARGET HimiiRuntime POST_BUILD
     COMMAND ${CMAKE_COMMAND}
+        "-DDOTNET_ROOT=${HIMII_DOTNET_ROOT}"
         -DTARGET_DIR=$<TARGET_FILE_DIR:HimiiRuntime>
         -DHIMII_EDITOR_DIR=${CMAKE_SOURCE_DIR}/HimiiEditor
         -DENGINE_HPCK=${HIMII_RUNTIME_ENGINE_HPCK}
@@ -58,11 +63,14 @@ install(FILES
 )
 
 foreach(install_configuration Release RelWithDebInfo MinSizeRel)
+    install(DIRECTORY "${CMAKE_BINARY_DIR}/bin/HimiiRuntime/${install_configuration}/HimiiEngine/dotnet"
+        DESTINATION ExportTemplates/Windows/HimiiEngine CONFIGURATIONS ${install_configuration})
     install(DIRECTORY "${CMAKE_BINARY_DIR}/bin/HimiiRuntime/${install_configuration}/"
         DESTINATION ExportTemplates/Windows
         CONFIGURATIONS ${install_configuration}
         OPTIONAL
         FILES_MATCHING
+            PATTERN "HimiiEngine" EXCLUDE
             PATTERN "*.dll"
     )
 endforeach()

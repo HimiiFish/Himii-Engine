@@ -21,6 +21,8 @@ namespace Himii
         static std::string OpenFolder(const char* initialPath = "");
     };
 
+    struct PlayerSettings;
+
     /// 进程与环境相关的平台能力（实现位于 Platform/**）。
     class PlatformProcess
     {
@@ -40,6 +42,9 @@ namespace Himii
         static bool OpenDirectory(const std::filesystem::path& directory);
         /// 请求系统将绝对路径移入回收站。系统无法回收时返回失败，不尝试永久删除。
         static bool MoveToTrash(const std::filesystem::path& path, std::string& errorMessage);
+        /// 只修改构建暂存目录中的可执行文件，图标路径为空时保留模板图标。
+        static bool WritePlayerResources(const std::filesystem::path& executable, const PlayerSettings& player,
+                                         const std::filesystem::path& icon, std::string& error);
         static std::filesystem::path GetExecutableDirectory();
         static void SetDynamicLibrarySearchDirectory(const std::filesystem::path &directory);
         static bool SetEnvironmentVariableValue(const std::string &name, const std::string &value);

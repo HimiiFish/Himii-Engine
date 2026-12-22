@@ -16,6 +16,9 @@ namespace Himii
         bool Decorated = true;
         bool Maximized = true;
         bool CenterOnScreen = false;
+        bool Fullscreen = false;
+        bool VSync = true;
+        bool Player = false;
 
         WindowProps(const std::string &title = "Himii Engine", uint32_t width = 1280, uint32_t height = 720) :
             Title(title), Width(width), Height(height)

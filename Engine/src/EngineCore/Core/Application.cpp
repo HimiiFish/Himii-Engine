@@ -24,6 +24,7 @@ namespace Himii
 
         SetEnvironmentVariables();
         s_Instance = this;
+        m_Player = window_props.Player;
         WindowProps initial_props = window_props;
         if (initial_props.Title.empty())
             initial_props.Title = name;

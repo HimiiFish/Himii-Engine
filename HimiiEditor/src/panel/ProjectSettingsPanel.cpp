@@ -2,11 +2,68 @@
 #include "ProjectSettingsPanel.h"
 #include "SettingsLayout.h"
 #include "Project/Project.h"
+#include <cctype>
 
 namespace Himii
 {
     namespace
     {
+        void DrawPlayerSettings(ProjectConfig& project, std::vector<std::string>& icons)
+        {
+            auto& player = project.Player;
+            auto field = [](const char* label, std::string& value, const char* fallback)
+            {
+                DrawPropertyRow(label, [&] { SettingsLayout::EditText(value); }, fallback,
+                    !value.empty(), [&] { value.clear(); });
+            };
+            DrawInspectorSectionHeader("Product");
+            field("Product Name", player.ProductName, project.Name.c_str());
+            field("Company Name", player.CompanyName, nullptr);
+            DrawPropertyRow("Version", [&] { SettingsLayout::EditText(player.Version); },
+                "One to four numbers from 0 to 65535, separated by periods.", player.Version != "1.0.0",
+                [&] { player.Version = "1.0.0"; });
+            DrawPropertyRow("Game Icon", [&]
+            {
+                ImGui::SetNextItemWidth(-1);
+                if (!ImGui::BeginCombo("##Icon", player.Icon.empty() ? "Choose PNG" : player.Icon.c_str()))
+                    return;
+                if (ImGui::IsWindowAppearing())
+                {
+                    icons.clear();
+                    const auto root = Project::GetAssetDirectory();
+                    std::error_code error;
+                    for (std::filesystem::recursive_directory_iterator iterator(root,
+                        std::filesystem::directory_options::skip_permission_denied, error), end;
+                        !error && iterator != end; iterator.increment(error))
+                    {
+                        const auto& path = iterator->path();
+                        auto extension = path.extension().u8string();
+                        for (auto& character : extension)
+                            character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+                        if (extension == ".png" && !iterator->is_symlink(error) && iterator->is_regular_file(error))
+                            icons.push_back(path.lexically_relative(root).generic_u8string());
+                    }
+                    std::sort(icons.begin(), icons.end());
+                }
+                if (icons.empty())
+                    ImGui::TextDisabled("No PNG files in the asset directory.");
+                for (const auto& icon : icons)
+                    if (ImGui::Selectable(icon.c_str(), player.Icon == icon))
+                        player.Icon = icon;
+                ImGui::EndCombo();
+            }, "Square PNG in the project asset directory.", !player.Icon.empty(), [&] { player.Icon.clear(); });
+            DrawInspectorSectionHeader("Window");
+            field("Window Title", player.WindowTitle, project.ProductName().c_str());
+            const char* modes[] = { "Windowed", "Fullscreen" };
+            int mode = player.Fullscreen ? 1 : 0;
+            DrawEnumComboControl("Window Mode", mode, modes, 2, [&](int index) { player.Fullscreen = index == 1; }, true);
+            ImGui::BeginDisabled(player.Fullscreen);
+            DrawIntControl("Width", player.Width, 1, 320, 16384, true, 1280);
+            DrawIntControl("Height", player.Height, 1, 200, 16384, true, 720);
+            ImGui::EndDisabled();
+            DrawCheckboxControl("VSync", player.VSync, true);
+        }
+
         std::string LayerKeywords(const std::vector<std::string>& names, size_t offset, size_t count)
         {
             std::string keywords = "Layer names";
@@ -134,6 +191,8 @@ namespace Himii
         SettingsLayout::Draw("Project Settings", open, "Shared project settings", m_Page, m_Search, {
             {"Project", "General", "Project Details Project Name Project Type Asset Directory Startup Start Scene " +
                 project.StartScene.generic_u8string(), [this]() { DrawGeneral(); }},
+            {"Project", "Player", "Product Name Company Version Game Icon Window Title Mode Width Height VSync",
+                [&]() { DrawPlayerSettings(project, m_Icons); }},
             {"Physics 2D", "Physics Layers", physicsKeywords, [&]()
             {
                 DrawLayerNames(project.Physics2DLayers, m_Search, "Physics 2D Physics Layers Layer names", m_SearchNames.data());

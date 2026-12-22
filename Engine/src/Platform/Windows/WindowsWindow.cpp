@@ -103,7 +103,13 @@ namespace Himii
         glfwWindowHint(GLFW_MAXIMIZED, props.Maximized ? GLFW_TRUE : GLFW_FALSE);
         glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);
 
-        m_Window = glfwCreateWindow((int)props.Width, (int)props.Height, m_Data.Title.c_str(), nullptr, nullptr);
+        GLFWmonitor* monitor = props.Fullscreen ? glfwGetPrimaryMonitor() : nullptr;
+        if (const auto* mode = monitor ? glfwGetVideoMode(monitor) : nullptr)
+        {
+            m_Data.Width = mode->width;
+            m_Data.Height = mode->height;
+        }
+        m_Window = glfwCreateWindow(m_Data.Width, m_Data.Height, m_Data.Title.c_str(), monitor, nullptr);
         ++s_GLFWWindwCount;
 
         if (!m_Window)
@@ -123,7 +129,9 @@ namespace Himii
             {
                 const std::filesystem::path iconPath =
                         FileSystem::MaterializeLooseFile("resources/icons/HimiiEngine.ico");
-                HICON window_icon = static_cast<HICON>(LoadImageA(nullptr, iconPath.string().c_str(), IMAGE_ICON, 0, 0,
+                HICON window_icon = props.Player ? LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1)) : nullptr;
+                if (!window_icon)
+                    window_icon = static_cast<HICON>(LoadImageA(nullptr, iconPath.string().c_str(), IMAGE_ICON, 0, 0,
                                                                 LR_LOADFROMFILE | LR_DEFAULTSIZE));
 
                 if (window_icon)
@@ -166,7 +174,7 @@ namespace Himii
 
         glfwSetWindowUserPointer(m_Window, &m_Data);
 
-        SetVSync(true);
+        SetVSync(props.VSync);
 
         // 逻辑客户区尺寸；渲染/UI 视口以帧缓冲回调为准。
         glfwSetWindowSizeCallback(m_Window,

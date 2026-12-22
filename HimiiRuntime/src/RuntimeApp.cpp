@@ -3,6 +3,9 @@
 #include "EngineCore/Core/EntryPoint.h"
 #include "EngineCore/Core/Input.h"
 #include "Project/Project.h"
+#include "Project/ProjectSerializer.h"
+#include "EngineCore/Utils/PlatformUtils.h"
+#include <algorithm>
 #include "Module/Script/ScriptEngine.h"
 #include "Module/Render/RenderCore/Framebuffer.h"
 #include "Module/Render/Renderer/SceneColorResolvePass.h"
@@ -12,6 +15,26 @@
 
 namespace Himii
 {
+    static WindowProps ReadPlayerWindow()
+    {
+        WindowProps properties;
+        properties.Player = true;
+        const auto project = CreateRef<Project>();
+        const auto path = PlatformProcess::GetExecutableDirectory() / GamePackageLayout::ProjectFile;
+        if (!std::filesystem::is_regular_file(path) || !ProjectSerializer(project).Deserialize(path))
+            return properties;
+        const auto& configuration = project->Configuration();
+        const auto& player = configuration.Player;
+        properties.Title = player.WindowTitle.empty() ? configuration.ProductName() : player.WindowTitle;
+        properties.Width = std::clamp(player.Width, 320, 16384);
+        properties.Height = std::clamp(player.Height, 200, 16384);
+        properties.Maximized = false;
+        properties.CenterOnScreen = !player.Fullscreen;
+        properties.Fullscreen = player.Fullscreen;
+        properties.VSync = player.VSync;
+        return properties;
+    }
+
     class RuntimeLayer : public Himii::Layer {
     public:
         RuntimeLayer() : Layer("RuntimeLayer")
@@ -189,7 +212,7 @@ namespace Himii
 
     class Runtime : public Application {
     public:
-        Runtime(const ApplicationCommandLineArgs &args) : Application("Himii Game Engine", args)
+        Runtime(const ApplicationCommandLineArgs &args) : Application("Himii Game Engine", args, ReadPlayerWindow())
         {
             PushLayer(new RuntimeLayer());
         }

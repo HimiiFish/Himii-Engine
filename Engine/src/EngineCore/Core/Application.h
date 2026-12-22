@@ -73,6 +73,9 @@ namespace Himii
 
         const std::filesystem::path& GetExecutableDir() const { return m_ExecutableDir; }
 
+        /// 发布游戏使用随模板部署的运行库。
+        bool IsPlayer() const { return m_Player; }
+
         const static std::filesystem::path &GetEngineDir()
         {
             return s_Instance->m_EngineDir;
@@ -95,6 +98,7 @@ namespace Himii
         ImGuiLayer *m_ImGuiLayer;
         ApplicationCommandLineArgs m_CommandLineArgs;
 
+        bool m_Player = false;
         std::filesystem::path m_EngineDir;
         std::filesystem::path m_ExecutableDir;
 

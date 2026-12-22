@@ -55,7 +55,7 @@ namespace Himii
             if (!std::filesystem::exists(ProfilesPath()))
             {
                 for (auto target : {BuildTarget::Windows, BuildTarget::Linux})
-                    m_Profiles.push_back({Targets[static_cast<int>(target)], Project::GetConfig().Name, target});
+                    m_Profiles.push_back({Targets[static_cast<int>(target)], {}, target});
             }
             else
             {
@@ -137,8 +137,6 @@ namespace Himii
     void BuildSettingsPanel::AddProfile(bool duplicate)
     {
         BuildProfile profile = duplicate ? m_Profiles[m_Selected] : BuildProfile{};
-        if (!duplicate)
-            profile.ProductName = Project::GetConfig().Name;
         profile.OutputDirectory.clear();
         const auto prefix = duplicate ? profile.Name + " Copy" : std::string("New Profile");
         profile.Name = prefix;
@@ -154,8 +152,9 @@ namespace Himii
         BeginInspectorPropertiesStyle();
         DrawInspectorSectionHeader("General");
         DrawPropertyRow("Profile Name", [&] { SettingsLayout::EditText(profile.Name); });
-        DrawPropertyRow("Product Name", [&] { SettingsLayout::EditText(profile.ProductName); },
-                        "Executable name without the file extension.");
+        DrawReadOnlyTextControl("Product Name", Project::GetConfig().ProductName().c_str());
+        DrawPropertyRow("Executable Name", [&] { SettingsLayout::EditText(profile.ProductName); },
+                        "Leave empty to use the product name. Omit the file extension.");
         DrawInspectorSectionHeader("Build");
         int target = static_cast<int>(profile.Target);
         DrawEnumComboControl("Target Platform", target, Targets, 2,

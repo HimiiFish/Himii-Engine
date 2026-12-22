@@ -26,6 +26,17 @@ namespace Himii
                 out << YAML::Key << "AssetDirectory" << YAML::Value << config.AssetDirectory.string();
                 out << YAML::Key << "ScriptModulePath" << YAML::Value << config.ScriptModulePath.string();
                 out << YAML::Key << "Is2D" << YAML::Value << config.Is2D;
+                out << YAML::Key << "Player" << YAML::Value << YAML::BeginMap;
+                out << YAML::Key << "ProductName" << YAML::Value << config.Player.ProductName;
+                out << YAML::Key << "CompanyName" << YAML::Value << config.Player.CompanyName;
+                out << YAML::Key << "Version" << YAML::Value << config.Player.Version;
+                out << YAML::Key << "Icon" << YAML::Value << config.Player.Icon;
+                out << YAML::Key << "WindowTitle" << YAML::Value << config.Player.WindowTitle;
+                out << YAML::Key << "Width" << YAML::Value << config.Player.Width;
+                out << YAML::Key << "Height" << YAML::Value << config.Player.Height;
+                out << YAML::Key << "Fullscreen" << YAML::Value << config.Player.Fullscreen;
+                out << YAML::Key << "VSync" << YAML::Value << config.Player.VSync;
+                out << YAML::EndMap;
                 if (!omitScriptIDEFields)
                 {
                     out << YAML::Key << "ScriptIDE" << YAML::Value << ScriptIDETypeToString(config.ScriptIDEOverride);
@@ -92,7 +103,10 @@ namespace Himii
         YAML::Node data;
         try
         {
-            data = YAML::LoadFile(filepath.string());
+            std::ifstream stream(filepath);
+            if (!stream)
+                return false;
+            data = YAML::Load(stream);
         }
         catch (YAML::ParserException e)
         {
@@ -111,6 +125,19 @@ namespace Himii
         
         if (projectNode["Is2D"])
              config.Is2D = projectNode["Is2D"].as<bool>();
+
+        if (const auto player = projectNode["Player"])
+        {
+            config.Player.ProductName = player["ProductName"].as<std::string>(config.Player.ProductName);
+            config.Player.CompanyName = player["CompanyName"].as<std::string>(config.Player.CompanyName);
+            config.Player.Version = player["Version"].as<std::string>(config.Player.Version);
+            config.Player.Icon = player["Icon"].as<std::string>(config.Player.Icon);
+            config.Player.WindowTitle = player["WindowTitle"].as<std::string>(config.Player.WindowTitle);
+            config.Player.Width = player["Width"].as<int>(config.Player.Width);
+            config.Player.Height = player["Height"].as<int>(config.Player.Height);
+            config.Player.Fullscreen = player["Fullscreen"].as<bool>(config.Player.Fullscreen);
+            config.Player.VSync = player["VSync"].as<bool>(config.Player.VSync);
+        }
 
         if (projectNode["ScriptIDE"])
             config.ScriptIDEOverride = ScriptIDETypeFromString(projectNode["ScriptIDE"].as<std::string>());

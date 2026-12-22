@@ -5,6 +5,7 @@ endif()
 if(CONFIG STREQUAL "Release" OR CONFIG STREQUAL "RelWithDebInfo" OR CONFIG STREQUAL "MinSizeRel")
     set(HIMII_ENGINE_DIR "${TARGET_DIR}/HimiiEngine")
     file(MAKE_DIRECTORY "${HIMII_ENGINE_DIR}")
+    set(private_runtime "${HIMII_ENGINE_DIR}/dotnet")
 
     file(COPY_FILE "${ENGINE_HPCK}" "${HIMII_ENGINE_DIR}/engine.hpck" ONLY_IF_DIFFERENT)
 
@@ -14,6 +15,7 @@ if(CONFIG STREQUAL "Release" OR CONFIG STREQUAL "RelWithDebInfo" OR CONFIG STREQ
     endforeach()
     file(COPY_FILE "${CMAKE_CURRENT_LIST_DIR}/GamePackage.version" "${TARGET_DIR}/GamePackage.version" ONLY_IF_DIFFERENT)
 else()
+    set(private_runtime "${TARGET_DIR}/dotnet")
     # Debug Runtime mirrors slim pack: shaders only (fonts/skybox come from the game project).
     # Remove stale full-tree copies from older POST_BUILD layouts.
     if(EXISTS "${TARGET_DIR}/resources")
@@ -33,3 +35,37 @@ else()
         endif()
     endforeach()
 endif()
+
+# 只部署一个稳定版共享框架，宿主优先使用同一主版本。
+function(select_runtime_version directory pattern output)
+    file(GLOB versions RELATIVE "${directory}" "${directory}/*")
+    list(FILTER versions INCLUDE REGEX "${pattern}")
+    list(SORT versions COMPARE NATURAL ORDER DESCENDING)
+    if(versions)
+        list(GET versions 0 selected)
+        set(${output} "${selected}" PARENT_SCOPE)
+    endif()
+endfunction()
+
+set(framework "shared/Microsoft.NETCore.App")
+select_runtime_version("${DOTNET_ROOT}/${framework}" "^8[.]0[.][0-9]+$" runtime_version)
+select_runtime_version("${DOTNET_ROOT}/host/fxr" "^8[.]0[.][0-9]+$" host_version)
+if(NOT host_version)
+    select_runtime_version("${DOTNET_ROOT}/host/fxr" "^([9]|[1-9][0-9]+)[.][0-9]+[.][0-9]+$" host_version)
+endif()
+if(NOT runtime_version OR NOT host_version)
+    message(FATAL_ERROR "Set HIMII_DOTNET_ROOT to a .NET 8 runtime installation with hostfxr: ${DOTNET_ROOT}")
+endif()
+if(WIN32)
+    set(host_library hostfxr.dll)
+    set(launcher dotnet.exe)
+else()
+    set(host_library libhostfxr.so)
+    set(launcher dotnet)
+endif()
+file(COPY "${DOTNET_ROOT}/${launcher}" "${DOTNET_ROOT}/LICENSE.txt" "${DOTNET_ROOT}/ThirdPartyNotices.txt"
+     DESTINATION "${private_runtime}")
+file(COPY "${DOTNET_ROOT}/host/fxr/${host_version}/${host_library}"
+     DESTINATION "${private_runtime}/host/fxr/${host_version}")
+file(COPY "${DOTNET_ROOT}/${framework}/${runtime_version}" DESTINATION "${private_runtime}/${framework}")
+

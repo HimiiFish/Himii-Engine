@@ -2,6 +2,7 @@
 
 namespace Himii::GamePackageLayout
 {
+    inline constexpr auto Dotnet = "dotnet";
     inline constexpr auto Package = "game.hpck";
     inline constexpr auto ProjectFile = "Game.hproj";
     inline constexpr auto Registry = "AssetRegistry.yaml";

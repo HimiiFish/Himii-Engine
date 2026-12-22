@@ -16,6 +16,7 @@
 #include <nethost.h>
 #include <coreclr_delegates.h>
 #include <hostfxr.h>
+#include "Project/GamePackageLayout.h"
 
 #ifdef WIN32
 #include <Windows.h>
@@ -163,12 +164,13 @@ namespace Himii
     static SetEntityIDFn s_SetEntityID = nullptr;
 
     // 加载 hostfxr 库
-    static bool LoadHostFxr()
+    static bool LoadHostFxr(const std::filesystem::path& root)
     {
         // 1. 获取 hostfxr 路径
         char_t buffer[MAX_PATH];
         size_t buffer_size = sizeof(buffer) / sizeof(char_t);
-        int rc = get_hostfxr_path(buffer, &buffer_size, nullptr);
+        const get_hostfxr_parameters parameters{ sizeof(get_hostfxr_parameters), nullptr, root.c_str() };
+        int rc = get_hostfxr_path(buffer, &buffer_size, root.empty() ? nullptr : &parameters);
         if (rc != 0)
             return false;
 
@@ -211,7 +213,9 @@ namespace Himii
     void ScriptEngine::Init()
     {
         // 1. 加载 HostFxr
-        if (!LoadHostFxr())
+        const auto root = Application::Get().IsPlayer()
+            ? Application::GetEngineDir() / GamePackageLayout::Dotnet : std::filesystem::path{};
+        if (!LoadHostFxr(root))
         {
             std::cerr << "[ScriptEngine] Failed to load hostfxr!" << std::endl;
             return;
@@ -228,7 +232,8 @@ namespace Himii
         }
 
         // 3. 初始化 .NET Runtime
-        int rc = init_fptr(runtimeConfigPath.c_str(), nullptr, &cxt);
+        const hostfxr_initialize_parameters parameters{ sizeof(hostfxr_initialize_parameters), nullptr, root.c_str() };
+        int rc = init_fptr(runtimeConfigPath.c_str(), root.empty() ? nullptr : &parameters, &cxt);
         if (rc != 0 || cxt == nullptr)
         {
             std::cerr << "[ScriptEngine] Init failed: " << std::hex << rc << std::endl;

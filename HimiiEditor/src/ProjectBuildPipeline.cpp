@@ -18,6 +18,7 @@
 #include <set>
 #include "Resource/PackFileFormat.h"
 #include <cctype>
+#include <charconv>
 #include <vector>
 
 namespace Himii
@@ -43,6 +44,8 @@ namespace Himii
 
         struct PackageInputs
         {
+            PlayerSettings Player;
+            std::filesystem::path Icon;
             std::filesystem::path TemplateDirectory;
             std::filesystem::path TemporaryDirectory;
             std::filesystem::path ExecutableFileName;
@@ -157,7 +160,8 @@ namespace Himii
 
         bool WriteGamePackage(const PackageInputs& inputs, std::string& errorMessage)
         {
-            std::vector<PackFileWriter::PackInputEntry> entries{{RegistryFile, inputs.Registry}};
+            const auto publishedRegistry = inputs.TemporaryDirectory / RegistryFile;
+            std::vector<PackFileWriter::PackInputEntry> entries{{RegistryFile, publishedRegistry}};
             std::set<std::filesystem::path> included;
             const auto defaultFont = Project::GetDefaultGameplayFontRelativePath();
             for (std::filesystem::recursive_directory_iterator iterator(inputs.Assets), end;
@@ -199,28 +203,59 @@ namespace Himii
             if (!requireEntry(inputs.StartupScene) || !requireEntry(defaultFont))
                 return false;
 
-            // Runtime 挂载登记表时即需恢复纹理切片，缺少旁路文件时保留上一次发布。
+            // 发布登记表只描述实际入包的文件，过滤结果不写回项目。
             std::ifstream registryInput(inputs.Registry);
+            if (!registryInput)
+            {
+                errorMessage = "Cannot open asset registry: " + inputs.Registry.u8string();
+                return false;
+            }
             const auto registry = YAML::Load(registryInput)["AssetRegistry"];
             if (!registry.IsSequence())
             {
                 errorMessage = "Cannot read asset registry: " + inputs.Registry.u8string();
                 return false;
             }
+            YAML::Emitter output;
+            output << YAML::BeginMap << YAML::Key << "AssetRegistry" << YAML::Value << YAML::BeginSeq;
             for (const auto& asset : registry)
             {
-                if (Asset::AssetTypeFromString(asset["Type"].as<std::string>()) != AssetType::Texture2D)
+                const std::filesystem::path relative = asset["FilePath"].as<std::string>();
+                if (!included.count(relative))
+                {
+                    HIMII_CORE_WARNING("Build Pipeline: skipping asset registry entry missing from package: {0}",
+                                       relative.generic_u8string());
                     continue;
-                const std::filesystem::path texture = asset["FilePath"].as<std::string>();
-                if (!requireEntry(texture) || !requireEntry(TextureImportSerializer::GetMetaPath(texture)))
+                }
+                // Runtime 挂载登记表时需要从纹理旁路文件恢复切片。
+                if (Asset::AssetTypeFromString(asset["Type"].as<std::string>()) == AssetType::Texture2D
+                    && !requireEntry(TextureImportSerializer::GetMetaPath(relative)))
                     return false;
+                output << asset;
             }
-            return PackFileWriter::Write(inputs.TemporaryDirectory / GamePackageLayout::Package,
+            output << YAML::EndSeq << YAML::EndMap;
+            if (!output.good())
+            {
+                errorMessage = "Cannot serialize published asset registry: " + output.GetLastError();
+                return false;
+            }
+            std::ofstream stream(publishedRegistry, std::ios::binary);
+            stream << output.c_str();
+            stream.close();
+            if (!stream)
+            {
+                errorMessage = "Cannot write published asset registry: " + publishedRegistry.u8string();
+                return false;
+            }
+            if (!PackFileWriter::Write(inputs.TemporaryDirectory / GamePackageLayout::Package,
                 entries, errorMessage, [&](uint64_t written, uint64_t total)
                 {
                     if (total)
                         inputs.PackageProgress->store(static_cast<float>(written) / total, std::memory_order_relaxed);
-                });
+                }))
+                return false;
+            std::filesystem::remove(publishedRegistry);
+            return true;
         }
 
         bool IsDirectoryEmpty(const std::filesystem::path& directoryPath, std::string& errorMessage)
@@ -281,6 +316,30 @@ namespace Himii
             return Application::Get().GetExecutableDir() / "ExportTemplates" / "Windows";
         }
 
+        bool HasPrivateRuntime(const std::filesystem::path& root)
+        {
+            const auto contains = [&](const char* directory, const char* prefix,
+                                      std::initializer_list<const char*> files)
+            {
+                std::error_code error;
+                for (std::filesystem::directory_iterator iterator(root / directory, error), end;
+                     !error && iterator != end; iterator.increment(error))
+                {
+                    const auto& path = iterator->path();
+                    if (path.filename().u8string().find(prefix) == 0 &&
+                        std::all_of(files.begin(), files.end(), [&](const char* file)
+                        { return std::filesystem::is_regular_file(path / file, error); }))
+                        return true;
+                }
+                return false;
+            };
+            std::error_code error;
+            return std::filesystem::is_regular_file(root / "dotnet.exe", error)
+                && contains("host/fxr", "", {"hostfxr.dll"})
+                && contains("shared/Microsoft.NETCore.App", "8.0.",
+                    {"coreclr.dll", "hostpolicy.dll", "System.Private.CoreLib.dll", "Microsoft.NETCore.App.deps.json"});
+        }
+
         std::string WindowsTemplateError()
         {
             const auto directory = WindowsTemplateDirectory();
@@ -297,6 +356,8 @@ namespace Himii
             for (const auto& file : EngineFiles)
                 if (!std::filesystem::is_regular_file(directory / EngineDirectory / file, error))
                     return std::string("Windows export template missing ") + file;
+            if (!HasPrivateRuntime(directory / EngineDirectory / GamePackageLayout::Dotnet))
+                return "Windows template requires a bundled .NET 8 runtime. Rebuild or reinstall the editor.";
             return {};
         }
 
@@ -511,6 +572,9 @@ namespace Himii
             if (!CopyFileRequired(inputs.TemplateDirectory / RuntimeExecutable,
                                   directory / inputs.ExecutableFileName, errorMessage))
                 return false;
+            if (!PlatformProcess::WritePlayerResources(directory / inputs.ExecutableFileName,
+                                                       inputs.Player, inputs.Icon, errorMessage))
+                return false;
             for (const auto& dependency : inputs.NativeDependencies)
                 if (!CopyFileRequired(dependency, directory / dependency.filename(), errorMessage))
                     return false;
@@ -520,6 +584,15 @@ namespace Himii
                                       directory / EngineDirectory / file, errorMessage))
                     return false;
 
+            const auto runtime = std::filesystem::path(EngineDirectory) / GamePackageLayout::Dotnet;
+            std::error_code copyError;
+            std::filesystem::copy(inputs.TemplateDirectory / runtime, directory / runtime,
+                                  std::filesystem::copy_options::recursive, copyError);
+            if (copyError)
+            {
+                errorMessage = "Failed to copy the bundled .NET 8 runtime: " + copyError.message();
+                return false;
+            }
             if (!CopyFileRequired(inputs.Assembly, directory / AssemblyFile, errorMessage))
                 return false;
 
@@ -569,7 +642,22 @@ namespace Himii
                 return MakeFailure(reason);
             if (!Project::GetActive())
                 return MakeFailure("Open a project before building.");
-            const auto& product = profile.ProductName;
+            inputs.Player = Project::GetConfig().Player;
+            inputs.Player.ProductName = Project::GetConfig().ProductName();
+            const auto& product = profile.ProductName.empty() ? inputs.Player.ProductName : profile.ProductName;
+            const auto& version = inputs.Player.Version;
+            const auto* position = version.data();
+            const auto* end = position + version.size();
+            for (int index = 0; ; ++index)
+            {
+                unsigned short component = 0;
+                const auto result = std::from_chars(position, end, component);
+                if (index >= 4 || result.ec != std::errc{} || (result.ptr != end && *result.ptr != '.'))
+                    return MakeFailure("Player version requires one to four numbers from 0 to 65535 separated by periods.");
+                if (result.ptr == end)
+                    break;
+                position = result.ptr + 1;
+            }
             if (product.empty() || product.find_first_of("<>:\"/\\|?*") != std::string::npos
                 || product.back() == '.' || product.back() == ' '
                 || std::any_of(product.begin(), product.end(), [](unsigned char value) { return value < 32; }))
@@ -589,6 +677,16 @@ namespace Himii
             if (!ValidateProjectInputs(session.StartupScene, error))
                 return MakeFailure(error);
             inputs.Assets = std::filesystem::canonical(Project::GetAssetDirectory());
+            inputs.Icon.clear();
+            if (!inputs.Player.Icon.empty())
+            {
+                const auto relative = std::filesystem::u8path(inputs.Player.Icon);
+                std::error_code iconError;
+                inputs.Icon = std::filesystem::canonical(inputs.Assets / relative, iconError);
+                if (iconError || relative.is_absolute() || !ContainsPath(inputs.Assets, inputs.Icon)
+                    || !std::filesystem::is_regular_file(inputs.Icon))
+                    return MakeFailure("Choose a game icon inside the project asset directory.");
+            }
             inputs.Registry = Project::GetAssetRegistryPath();
             inputs.StartupScene = session.StartupScene.lexically_normal();
             if (!ContainsPath(inputs.Assets, std::filesystem::canonical(inputs.Assets / session.StartupScene)))

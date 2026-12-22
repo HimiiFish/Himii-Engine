@@ -12,13 +12,30 @@
 
 namespace Himii
 {
-	struct ProjectConfig
+    struct PlayerSettings
+    {
+        std::string ProductName = "";
+        std::string CompanyName = "";
+        std::string Version = "1.0.0";
+        std::string Icon = "";
+        std::string WindowTitle = "";
+        int Width = 1280;
+        int Height = 720;
+        bool Fullscreen = false;
+        bool VSync = true;
+    };
+
+    struct ProjectConfig
 	{
         std::string Name = "Untitled";
 		std::filesystem::path StartScene;
 		std::filesystem::path AssetDirectory = GamePackageLayout::Assets;
         std::filesystem::path ScriptModulePath = "bin/Debug/GameAssembly.dll";
         bool Is2D = false;
+        PlayerSettings Player;
+
+        /// 产品名称留空时沿用项目名称。
+        const std::string& ProductName() const { return Player.ProductName.empty() ? Name : Player.ProductName; }
 
         ScriptIDEType ScriptIDEOverride = ScriptIDEType::Inherit;
         std::string CustomScriptIDEPath;
@@ -48,6 +65,9 @@ namespace Himii
             HIMII_CORE_ASSERT(s_ActiveProject);
             return GetAssetDirectory() / path;
         }
+
+        /// 在绑定活动项目之前读取启动配置。
+        const ProjectConfig& Configuration() const { return m_Config; }
 
         static ProjectConfig &GetConfig()
         {

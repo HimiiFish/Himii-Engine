@@ -63,6 +63,7 @@ if(WIN32)
         add_custom_target(ConfigureReleaseRuntime
             COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_SOURCE_DIR}" -B "${release_build}"
                 -G "${CMAKE_GENERATOR}" -DCMAKE_BUILD_TYPE=Release
+                "-DHIMII_DOTNET_ROOT=${HIMII_DOTNET_ROOT}"
                 "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}"
                 "-DVCPKG_TARGET_TRIPLET=${VCPKG_TARGET_TRIPLET}"
                 "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
@@ -83,6 +84,7 @@ if(WIN32)
             "-DRUNTIME_TARGET_DIR=$<TARGET_FILE_DIR:HimiiRuntime>"
             "-DEDITOR_TARGET_DIR=${editor_output}"
             "-DENGINE_HPCK=${HIMII_RUNTIME_ENGINE_HPCK}"
+            "-DDOTNET_ROOT=${HIMII_DOTNET_ROOT}"
             "-DSCRIPT_CORE_DIR=${CMAKE_SOURCE_DIR}/ScriptCore/bin/Release/net8.0"
             -P "${CMAKE_SOURCE_DIR}/cmake/SyncExportTemplates.cmake"
         COMMENT "Preparing Windows game export template"

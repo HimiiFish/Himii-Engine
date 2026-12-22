@@ -21,6 +21,13 @@
 
 namespace Himii {
 
+    bool PlatformProcess::WritePlayerResources(const std::filesystem::path&, const PlayerSettings&,
+                                               const std::filesystem::path&, std::string& error)
+    {
+        error = "Windows executable resources require a Windows build host.";
+        return false;
+    }
+
 	// 解析 Windows 风格的过滤器字符串
 	struct NFDFilterSpec {
         std::string name;

@@ -10,12 +10,189 @@
 #include <mutex>
 #include <shlobj.h>
 #include <wrl.h>
+#include <wincodec.h>
+#include "Project/Project.h"
+#pragma comment(lib, "windowscodecs.lib")
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
 
 // TODO: if def window platform
 namespace Himii
 {
+    namespace
+    {
+        // 版本资源的长度以字节计，字符串值的长度以 UTF-16 代码单元计。
+        struct VersionResource
+        {
+            std::vector<WORD> Words;
+
+            void Align()
+            {
+                if (Words.size() % 2)
+                    Words.push_back(0);
+            }
+
+            size_t Begin(const std::wstring& key, WORD length = 0, WORD type = 1)
+            {
+                Align();
+                const auto start = Words.size();
+                Words.insert(Words.end(), {0, length, type});
+                Words.insert(Words.end(), key.begin(), key.end());
+                Words.push_back(0);
+                Align();
+                return start;
+            }
+
+            void End(size_t start)
+            {
+                Words[start] = static_cast<WORD>((Words.size() - start) * sizeof(WORD));
+            }
+
+            void String(const wchar_t* key, const std::string& value)
+            {
+                const auto text = std::filesystem::u8path(value).wstring();
+                const auto start = Begin(key, static_cast<WORD>(text.size() + 1));
+                Words.insert(Words.end(), text.begin(), text.end());
+                Words.push_back(0);
+                End(start);
+            }
+
+            bool Write(HANDLE update, const PlayerSettings& player)
+            {
+                WORD numbers[4]{};
+                std::istringstream version(player.Version);
+                for (auto& number : numbers)
+                {
+                    if (!(version >> number))
+                        break;
+                    if (version.get() != '.')
+                        break;
+                }
+                VS_FIXEDFILEINFO information{};
+                information.dwSignature = VS_FFI_SIGNATURE;
+                information.dwStrucVersion = VS_FFI_STRUCVERSION;
+                information.dwFileVersionMS = information.dwProductVersionMS = MAKELONG(numbers[1], numbers[0]);
+                information.dwFileVersionLS = information.dwProductVersionLS = MAKELONG(numbers[3], numbers[2]);
+                information.dwFileOS = VOS_NT_WINDOWS32;
+                information.dwFileType = VFT_APP;
+                const auto root = Begin(L"VS_VERSION_INFO", sizeof(information), 0);
+                const auto offset = Words.size();
+                Words.resize(offset + sizeof(information) / sizeof(WORD));
+                std::memcpy(Words.data() + offset, &information, sizeof(information));
+                const auto strings = Begin(L"StringFileInfo");
+                const auto table = Begin(L"040904B0");
+                String(L"CompanyName", player.CompanyName);
+                String(L"ProductName", player.ProductName);
+                String(L"FileDescription", player.ProductName);
+                String(L"ProductVersion", player.Version);
+                String(L"FileVersion", player.Version);
+                End(table);
+                End(strings);
+                const auto variables = Begin(L"VarFileInfo");
+                const auto translation = Begin(L"Translation", 4, 0);
+                Words.insert(Words.end(), {0x0409, 1200});
+                End(translation);
+                End(variables);
+                End(root);
+                return Words.size() <= 32767 && UpdateResourceW(update, MAKEINTRESOURCEW(16),
+                    MAKEINTRESOURCEW(1), 0, Words.data(), static_cast<DWORD>(Words.size() * sizeof(WORD)));
+            }
+        };
+
+        bool WriteIcon(HANDLE update, const std::filesystem::path& path)
+        {
+            using Microsoft::WRL::ComPtr;
+            ComPtr<IWICImagingFactory> factory;
+            ComPtr<IWICBitmapDecoder> decoder;
+            ComPtr<IWICBitmapFrameDecode> frame;
+            GUID format{};
+            UINT width = 0, height = 0;
+            if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                        IID_PPV_ARGS(&factory)))
+                || FAILED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+                    WICDecodeMetadataCacheOnLoad, &decoder))
+                || FAILED(decoder->GetContainerFormat(&format)) || format != GUID_ContainerFormatPng
+                || FAILED(decoder->GetFrame(0, &frame)) || FAILED(frame->GetSize(&width, &height))
+                || !width || width != height || width > 8192)
+                return false;
+
+            // 组图标目录中每条记录占 14 字节，宽高为 0 表示 256 像素。
+            std::vector<WORD> group{0, 1, 0};
+            for (UINT size : {16u, 32u, 48u, 64u, 128u, 256u})
+            {
+                ComPtr<IWICBitmapScaler> scaler;
+                ComPtr<IWICFormatConverter> converter;
+                if (FAILED(factory->CreateBitmapScaler(&scaler))
+                    || FAILED(scaler->Initialize(frame.Get(), size, size, WICBitmapInterpolationModeFant))
+                    || FAILED(factory->CreateFormatConverter(&converter))
+                    || FAILED(converter->Initialize(scaler.Get(), GUID_WICPixelFormat32bppBGRA,
+                        WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)))
+                    return false;
+                const UINT stride = size * 4;
+                std::vector<BYTE> pixels(stride * size);
+                if (FAILED(converter->CopyPixels(nullptr, stride, static_cast<UINT>(pixels.size()), pixels.data())))
+                    return false;
+                BITMAPINFOHEADER header{};
+                header.biSize = sizeof(header);
+                header.biWidth = size;
+                header.biHeight = size * 2;
+                header.biPlanes = 1;
+                header.biBitCount = 32;
+                // DIB 从底行开始，颜色数据后跟按 32 位边界补齐的透明掩码。
+                const UINT maskStride = ((size + 31) / 32) * 4;
+                std::vector<BYTE> image(sizeof(header) + pixels.size() + maskStride * size);
+                std::memcpy(image.data(), &header, sizeof(header));
+                auto* colors = image.data() + sizeof(header);
+                auto* mask = colors + pixels.size();
+                for (UINT row = 0; row < size; ++row)
+                {
+                    auto* destination = colors + row * stride;
+                    std::memcpy(destination, pixels.data() + (size - row - 1) * stride, stride);
+                    for (UINT column = 0; column < size; ++column)
+                        if (!destination[column * 4 + 3])
+                            mask[row * maskStride + column / 8] |= 0x80 >> (column % 8);
+                }
+                const DWORD bytes = static_cast<DWORD>(image.size());
+                const WORD identifier = ++group[2];
+                group.insert(group.end(), {MAKEWORD(size, size), 0, 1, 32, LOWORD(bytes), HIWORD(bytes), identifier});
+                if (!UpdateResourceW(update, MAKEINTRESOURCEW(3), MAKEINTRESOURCEW(identifier), 0, image.data(), bytes))
+                    return false;
+            }
+            return UpdateResourceW(update, MAKEINTRESOURCEW(14), MAKEINTRESOURCEW(1), 0,
+                                   group.data(), static_cast<DWORD>(group.size() * sizeof(WORD)));
+        }
+    }
+
+    bool PlatformProcess::WritePlayerResources(const std::filesystem::path& executable,
+                                               const PlayerSettings& player,
+                                               const std::filesystem::path& icon, std::string& error)
+    {
+        HANDLE update = BeginUpdateResourceW(executable.c_str(), FALSE);
+        if (!update)
+        {
+            error = "Cannot open the staged executable for resource updates.";
+            return false;
+        }
+        bool success = VersionResource{}.Write(update, player);
+        if (!success)
+            error = "Cannot write Windows version information.";
+        if (success && !icon.empty())
+        {
+            const auto initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            success = (SUCCEEDED(initialized) || initialized == RPC_E_CHANGED_MODE) && WriteIcon(update, icon);
+            if (SUCCEEDED(initialized))
+                CoUninitialize();
+            if (!success)
+                error = "Cannot embed the game icon. Choose a square PNG up to 8192 pixels wide.";
+        }
+        if (!EndUpdateResourceW(update, !success) && success)
+        {
+            error = "Cannot save executable resources. Windows error " + std::to_string(GetLastError());
+            return false;
+        }
+        return success;
+    }
+
     // 打开搜索文件的窗口
     std::string FileDialog::OpenFile(const char *filter)
     {
