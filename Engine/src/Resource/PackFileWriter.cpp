@@ -18,7 +18,8 @@ namespace Himii
         };
 
         void WriteContents(const std::filesystem::path& destination, const PackFileFormat::Header& header,
-                           const std::vector<PreparedEntry>& entries)
+                           const std::vector<PreparedEntry>& entries, uint64_t total,
+                           const PackFileWriter::ProgressCallback& progress)
         {
             std::ofstream output(destination, std::ios::binary | std::ios::trunc);
             output.exceptions(std::ios::badbit | std::ios::failbit);
@@ -28,6 +29,7 @@ namespace Himii
                 if (!PackFileFormat::WriteEntry(output, entry.Path, entry.Metadata))
                     throw std::runtime_error("Cannot write index entry: " + entry.Path);
 
+            uint64_t written = 0;
             std::vector<char> buffer(1024 * 1024);
             for (const auto& entry : entries)
             {
@@ -42,6 +44,9 @@ namespace Himii
                         throw std::runtime_error("Incomplete source: " + entry.Source->u8string());
                     output.write(buffer.data(), count);
                     remaining -= static_cast<uint64_t>(count);
+                    written += static_cast<uint64_t>(count);
+                    if (progress)
+                        progress(written, total);
                 }
                 if (input.peek() != std::char_traits<char>::eof() || input.bad())
                     throw std::runtime_error("Source changed or could not be read: " + entry.Source->u8string());
@@ -51,7 +56,8 @@ namespace Himii
     }
 
     bool PackFileWriter::Write(const std::filesystem::path& outputPath,
-                               const std::vector<PackInputEntry>& entries, std::string& errorMessage)
+                               const std::vector<PackInputEntry>& entries, std::string& errorMessage,
+                               const ProgressCallback& progress)
     {
         errorMessage.clear();
         try
@@ -103,7 +109,7 @@ namespace Himii
                 throw std::runtime_error("Temporary file already exists: " + temporary.u8string());
             try
             {
-                WriteContents(temporary, header, sorted);
+                WriteContents(temporary, header, sorted, offset, progress);
                 std::filesystem::rename(temporary, outputPath);
             }
             catch (...)

@@ -10,6 +10,13 @@
 #include <algorithm>
 #include <chrono>
 #include <future>
+#include <atomic>
+#include <fstream>
+#include "Resource/PackFileWriter.h"
+#include "Resource/TextureImportSerializer.h"
+#include <yaml-cpp/yaml.h>
+#include <set>
+#include "Resource/PackFileFormat.h"
 #include <cctype>
 #include <vector>
 
@@ -21,10 +28,10 @@ namespace Himii
         constexpr auto RuntimeExecutable = "HimiiRuntime.exe";
         constexpr auto EngineDirectory = "HimiiEngine";
         constexpr const char* EngineFiles[] = {"engine.hpck", "ScriptCore.dll", "ScriptCore.runtimeconfig.json"};
-        constexpr auto AssetsDirectory = "assets";
-        constexpr auto ProjectFile = "Game.hproj";
-        constexpr auto RegistryFile = "AssetRegistry.yaml";
-        constexpr auto AssemblyFile = "GameAssembly.dll";
+        constexpr auto AssetsDirectory = GamePackageLayout::Assets;
+        constexpr auto ProjectFile = GamePackageLayout::ProjectFile;
+        constexpr auto RegistryFile = GamePackageLayout::Registry;
+        constexpr auto AssemblyFile = GamePackageLayout::Assembly;
         constexpr auto ScriptProject = "GameAssembly.csproj";
         constexpr auto TemporarySuffix = ".himii-build-tmp";
         constexpr auto BackupSuffix = ".himii-build-bak";
@@ -43,6 +50,8 @@ namespace Himii
             std::filesystem::path Assets;
             std::filesystem::path Registry;
             std::vector<std::filesystem::path> NativeDependencies;
+            std::filesystem::path StartupScene;
+            Ref<std::atomic<float>> PackageProgress = CreateRef<std::atomic<float>>(0.0f);
             bool IncludeSymbols = false;
         };
 
@@ -146,39 +155,72 @@ namespace Himii
             return true;
         }
 
-        bool CopyDirectoryRecursiveRequired(const std::filesystem::path& sourceDirectory,
-                                            const std::filesystem::path& destinationDirectory,
-                                            std::string& errorMessage)
+        bool WriteGamePackage(const PackageInputs& inputs, std::string& errorMessage)
         {
-            if (!std::filesystem::exists(sourceDirectory) ||
-                !std::filesystem::is_directory(sourceDirectory))
+            std::vector<PackFileWriter::PackInputEntry> entries{{RegistryFile, inputs.Registry}};
+            std::set<std::filesystem::path> included;
+            const auto defaultFont = Project::GetDefaultGameplayFontRelativePath();
+            for (std::filesystem::recursive_directory_iterator iterator(inputs.Assets), end;
+                 iterator != end; ++iterator)
             {
-                errorMessage = "Required directory missing: " + sourceDirectory.string();
+                const auto& path = iterator->path();
+                if (iterator->is_symlink())
+                {
+                    errorMessage = "Cannot package symbolic link: " + path.u8string();
+                    return false;
+                }
+                if (iterator->is_directory())
+                {
+                    const auto name = path.filename();
+                    if (name == "Saved" || name == "EnvironmentBake" || name == ".vs"
+                        || path.lexically_relative(inputs.Assets) == "cache/shader")
+                        iterator.disable_recursion_pending();
+                    continue;
+                }
+                if (!iterator->is_regular_file())
+                    continue;
+                auto extension = path.extension().u8string();
+                std::transform(extension.begin(), extension.end(), extension.begin(),
+                    [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
+                if (extension == ".cs" || extension == ".csproj" || extension == ".sln"
+                    || extension == ".slnx" || extension == ".ienv")
+                    continue;
+                const auto relative = path.lexically_relative(inputs.Assets);
+                included.insert(relative);
+                entries.push_back({(AssetsDirectory / relative).generic_u8string(), path});
+            }
+            const auto requireEntry = [&](const std::filesystem::path& relative)
+            {
+                if (included.count(relative))
+                    return true;
+                errorMessage = "Required game resource missing: " + relative.generic_u8string();
+                return false;
+            };
+            if (!requireEntry(inputs.StartupScene) || !requireEntry(defaultFont))
+                return false;
+
+            // Runtime 挂载登记表时即需恢复纹理切片，缺少旁路文件时保留上一次发布。
+            std::ifstream registryInput(inputs.Registry);
+            const auto registry = YAML::Load(registryInput)["AssetRegistry"];
+            if (!registry.IsSequence())
+            {
+                errorMessage = "Cannot read asset registry: " + inputs.Registry.u8string();
                 return false;
             }
-
-            std::error_code errorCode;
-            std::filesystem::create_directories(destinationDirectory, errorCode);
-            if (errorCode)
+            for (const auto& asset : registry)
             {
-                errorMessage = "Failed to create directory " + destinationDirectory.string() + ": " +
-                               errorCode.message();
-                return false;
+                if (Asset::AssetTypeFromString(asset["Type"].as<std::string>()) != AssetType::Texture2D)
+                    continue;
+                const std::filesystem::path texture = asset["FilePath"].as<std::string>();
+                if (!requireEntry(texture) || !requireEntry(TextureImportSerializer::GetMetaPath(texture)))
+                    return false;
             }
-
-            errorCode.clear();
-            std::filesystem::copy(sourceDirectory, destinationDirectory,
-                                  std::filesystem::copy_options::recursive |
-                                          std::filesystem::copy_options::overwrite_existing,
-                                  errorCode);
-            if (errorCode)
-            {
-                errorMessage = "Failed to copy directory " + sourceDirectory.string() + " -> " +
-                               destinationDirectory.string() + ": " + errorCode.message();
-                return false;
-            }
-
-            return true;
+            return PackFileWriter::Write(inputs.TemporaryDirectory / GamePackageLayout::Package,
+                entries, errorMessage, [&](uint64_t written, uint64_t total)
+                {
+                    if (total)
+                        inputs.PackageProgress->store(static_cast<float>(written) / total, std::memory_order_relaxed);
+                });
         }
 
         bool IsDirectoryEmpty(const std::filesystem::path& directoryPath, std::string& errorMessage)
@@ -234,63 +276,28 @@ namespace Himii
             return false;
         }
 
-        bool IsExportTemplateDirectoryValid(const std::filesystem::path& templateDirectory)
+        std::filesystem::path WindowsTemplateDirectory()
         {
-            if (!std::filesystem::is_regular_file(templateDirectory / RuntimeExecutable))
-                return false;
-            for (const auto& file : EngineFiles)
-                if (!std::filesystem::is_regular_file(templateDirectory / EngineDirectory / file))
-                    return false;
-            return true;
+            return Application::Get().GetExecutableDir() / "ExportTemplates" / "Windows";
         }
 
-        bool ResolveExportTemplateDirectory(std::filesystem::path& outTemplateDirectory,
-                                            std::string& errorMessage)
+        std::string WindowsTemplateError()
         {
-            const std::filesystem::path editorExecutableDirectory =
-                    Application::Get().GetExecutableDir();
-            const std::filesystem::path embeddedTemplateDirectory =
-                    editorExecutableDirectory / "ExportTemplates" / "Windows";
-            const std::filesystem::path sourceTreeRuntimeDirectory =
-                    editorExecutableDirectory.parent_path().parent_path() / "HimiiRuntime" / "Release";
+            const auto directory = WindowsTemplateDirectory();
+            std::error_code error;
+            if (!std::filesystem::is_directory(directory, error))
+                return "Windows export template missing. Rebuild or reinstall the editor.";
 
-            if (IsExportTemplateDirectoryValid(embeddedTemplateDirectory))
-            {
-                outTemplateDirectory = embeddedTemplateDirectory;
-                HIMII_CORE_INFO("Build Pipeline: using Export Templates at {0}",
-                                embeddedTemplateDirectory.string());
-                return true;
-            }
-
-            if (IsExportTemplateDirectoryValid(sourceTreeRuntimeDirectory))
-            {
-                outTemplateDirectory = sourceTreeRuntimeDirectory;
-                HIMII_CORE_INFO("Build Pipeline: using source-tree Release Runtime at {0}",
-                                sourceTreeRuntimeDirectory.string());
-                return true;
-            }
-
-            const bool embeddedTemplateDirectoryExists =
-                    std::filesystem::exists(embeddedTemplateDirectory);
-            if (!embeddedTemplateDirectoryExists)
-            {
-                errorMessage =
-                        "Export Templates not found at: " + embeddedTemplateDirectory.string() +
-                        ". Install or rebuild the editor with Release Export Templates "
-                        "(cmake --install / Release Editor POST_BUILD). "
-                        "Source-tree fallback also missing: " + sourceTreeRuntimeDirectory.string();
-            }
-            else
-            {
-                errorMessage =
-                        "Export Templates at " + embeddedTemplateDirectory.string() +
-                        " are incomplete (need HimiiRuntime.exe, HimiiEngine/engine.hpck, "
-                        "ScriptCore.dll, ScriptCore.runtimeconfig.json). "
-                        "Source-tree Release Runtime fallback also missing or incomplete: " +
-                        sourceTreeRuntimeDirectory.string();
-            }
-
-            return false;
+            std::ifstream marker(directory / GamePackageLayout::TemplateMarker);
+            uint32_t version = 0;
+            if (!(marker >> version) || version != PackFileFormat::Version)
+                return "Windows export template version mismatch. Rebuild or reinstall the editor.";
+            if (!std::filesystem::is_regular_file(directory / RuntimeExecutable, error))
+                return std::string("Windows export template missing ") + RuntimeExecutable;
+            for (const auto& file : EngineFiles)
+                if (!std::filesystem::is_regular_file(directory / EngineDirectory / file, error))
+                    return std::string("Windows export template missing ") + file;
+            return {};
         }
 
         bool CollectNativeDependencyDllPaths(const std::filesystem::path& templateDirectory,
@@ -513,8 +520,7 @@ namespace Himii
                                       directory / EngineDirectory / file, errorMessage))
                     return false;
 
-            if (!CopyFileRequired(inputs.Assembly, directory / AssemblyFile, errorMessage)
-                || !CopyFileRequired(inputs.Registry, directory / RegistryFile, errorMessage))
+            if (!CopyFileRequired(inputs.Assembly, directory / AssemblyFile, errorMessage))
                 return false;
 
             if (inputs.IncludeSymbols)
@@ -525,7 +531,7 @@ namespace Himii
                     && !CopyFileRequired(symbols, directory / symbols.filename(), errorMessage))
                     return false;
             }
-            return CopyDirectoryRecursiveRequired(inputs.Assets, directory / AssetsDirectory, errorMessage);
+            return WriteGamePackage(inputs, errorMessage);
         }
 
         void SetStage(BuildSessionStage stage, const std::string& label, float progress)
@@ -584,6 +590,7 @@ namespace Himii
                 return MakeFailure(error);
             inputs.Assets = std::filesystem::canonical(Project::GetAssetDirectory());
             inputs.Registry = Project::GetAssetRegistryPath();
+            inputs.StartupScene = session.StartupScene.lexically_normal();
             if (!ContainsPath(inputs.Assets, std::filesystem::canonical(inputs.Assets / session.StartupScene)))
                 return MakeFailure("Startup scene must be inside the project assets directory.");
             const auto output = profile.ResolveOutputDirectory();
@@ -595,8 +602,8 @@ namespace Himii
                 || ContainsPath(directory, inputs.Assets) || ContainsPath(directory, Project::GetProjectDirectory())
                 || ContainsPath(directory, Application::Get().GetExecutableDir()))
                 return MakeFailure("Choose an output directory separate from the project assets and editor.");
+            inputs.TemplateDirectory = WindowsTemplateDirectory();
             if (!ValidateOutputDirectoryGate(directory, error)
-                || !ResolveExportTemplateDirectory(inputs.TemplateDirectory, error)
                 || !CollectNativeDependencyDllPaths(inputs.TemplateDirectory, inputs.NativeDependencies, error))
                 return MakeFailure(error);
             if (ContainsPath(directory, inputs.TemplateDirectory) || ContainsPath(inputs.TemplateDirectory, directory))
@@ -646,7 +653,7 @@ namespace Himii
                 session.OwnsTemporaryDirectory = true;
                 if (!WritePublishProjectFile(inputs.TemporaryDirectory / ProjectFile, session.StartupScene, error))
                     return FinishSession(MakeFailure(error));
-                SetStage(BuildSessionStage::WritingTemporaryPackage, "Copying Runtime, scripts and assets...", 0.6f);
+                SetStage(BuildSessionStage::WritingTemporaryPackage, "Copying Runtime and packing game resources...", 0.6f);
                 session.Work = std::async(std::launch::async, [inputs]
                 {
                     std::string failure;
@@ -657,6 +664,8 @@ namespace Himii
                 return;
             }
 
+            if (session.Stage == BuildSessionStage::WritingTemporaryPackage)
+                session.ProgressNormalized = 0.6f + 0.29f * inputs.PackageProgress->load(std::memory_order_relaxed);
             if (session.Work.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
                 return;
             error = session.Work.get();
@@ -702,7 +711,7 @@ namespace Himii
     {
         if (Target == BuildTarget::Linux)
             return "Linux export is not available yet.";
-        return WindowsHost ? "" : "Windows export currently requires a Windows host.";
+        return WindowsHost ? WindowsTemplateError() : "Windows export currently requires a Windows host.";
     }
 
     ProjectBuildPipelineResult ProjectBuildPipeline::BeginSession(const BuildProfile& profile)

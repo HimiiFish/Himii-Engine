@@ -1,4 +1,5 @@
 #include "Hepch.h"
+#include "EngineCore/Core/FileSystem.h"
 #include "Resource/AssetSerializerRegistry.h"
 #include "Resource/IAssetSerializer.h"
 #include "Module/UserInterface/UserInterfaceAsset.h"
@@ -78,7 +79,8 @@ namespace Himii
             {
                 Ref<EnvironmentMapAsset> asset = CreateRef<EnvironmentMapAsset>();
                 asset->SourceFilePath = filepath;
-                EnvironmentMapImportSerializer::EnsureDefaultMeta(filepath);
+                if (!FileSystem::HasGamePackage())
+                    EnvironmentMapImportSerializer::EnsureDefaultMeta(filepath);
                 EnvironmentMapImportSerializer::Deserialize(filepath, asset->ImportSettings);
                 return asset;
             }

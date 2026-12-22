@@ -83,7 +83,7 @@ namespace Himii
 
         bool LoadEquirectangularHdr(const std::filesystem::path &path, EquirectangularImage &outImage)
         {
-            const auto fileBytes = FileSystem::ReadBytes(path.string());
+            const auto fileBytes = FileSystem::ReadProjectBytes(path);
             if (!fileBytes || fileBytes->empty())
             {
                 HIMII_CORE_ERROR("Failed to read HDR environment: {0}", path.string());
@@ -563,6 +563,8 @@ namespace Himii
 
     void EnvironmentLightingSystem::PollSourceChanges()
     {
+        if (FileSystem::HasGamePackage())
+            return;
         std::scoped_lock lock(s_SystemMutex);
         std::vector<uint64_t> staleHandles;
         for (const auto &[handleValue, entry] : s_RuntimeCache)
@@ -598,15 +600,17 @@ namespace Himii
         std::filesystem::path sourcePath = environmentAsset->SourceFilePath;
         if (!sourcePath.is_absolute())
             sourcePath = Project::GetAssetFileSystemPath(sourcePath);
-        EnvironmentMapImportSerializer::EnsureDefaultMeta(sourcePath);
+        if (!FileSystem::HasGamePackage())
+            EnvironmentMapImportSerializer::EnsureDefaultMeta(sourcePath);
 
         EnvironmentImportSettings settings = environmentAsset->ImportSettings;
-        EnvironmentMapImportSerializer::Deserialize(sourcePath, settings);
+        if (!FileSystem::HasGamePackage())
+            EnvironmentMapImportSerializer::Deserialize(sourcePath, settings);
         environmentAsset->ImportSettings = settings;
 
         const uint64_t handleValue = static_cast<uint64_t>(environmentMapHandle);
         const uint64_t metaWriteTime =
-                QueryMetaWriteTimeCount(EnvironmentMapImportSerializer::GetMetaPath(sourcePath));
+                FileSystem::HasGamePackage() ? 0 : QueryMetaWriteTimeCount(EnvironmentMapImportSerializer::GetMetaPath(sourcePath));
 
         {
             std::scoped_lock lock(s_SystemMutex);
@@ -626,7 +630,7 @@ namespace Himii
         const std::filesystem::path cachePath =
                 MakeBakeCacheFilePath(environmentMapHandle, settings.SourceContentHash);
 
-        const bool loadedFromDisk = ReadBakeCacheFile(cachePath, settings.CubemapResolution,
+        const bool loadedFromDisk = !FileSystem::HasGamePackage() && ReadBakeCacheFile(cachePath, settings.CubemapResolution,
                                                       settings.IrradianceResolution, settings.PrefilterResolution,
                                                       settings.PrefilterMipCount, environmentFaces, irradianceFaces,
                                                       prefilterMips);
@@ -649,13 +653,13 @@ namespace Himii
                     std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()
                                                                           - bakeStart)
                             .count();
-            if (!WriteBakeCacheFile(cachePath, settings.CubemapResolution, environmentFaces,
+            if (!FileSystem::HasGamePackage() && !WriteBakeCacheFile(cachePath, settings.CubemapResolution, environmentFaces,
                                     settings.IrradianceResolution, irradianceFaces, settings.PrefilterResolution,
                                     settings.PrefilterMipCount, prefilterMips))
             {
                 HIMII_CORE_WARNING("Failed to persist environment bake cache: {0}", cachePath.string());
             }
-            else
+            else if (!FileSystem::HasGamePackage())
             {
                 HIMII_CORE_INFO("Environment bake cache written in {0} ms: {1}", bakeElapsedMilliseconds,
                                 cachePath.string());

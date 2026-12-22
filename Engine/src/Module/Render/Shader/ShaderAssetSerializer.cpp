@@ -1,4 +1,5 @@
 #include "Hepch.h"
+#include "EngineCore/Core/FileSystem.h"
 #include "Module/Render/Shader/ShaderAssetSerializer.h"
 #include "EngineCore/Core/Log.h"
 #include <fstream>
@@ -170,15 +171,15 @@ namespace Himii
     {
         try
         {
-            std::ifstream inputStream(filepath);
-            if (!inputStream.is_open())
+            auto inputStream = FileSystem::OpenProjectFile(filepath);
+            if (!inputStream)
             {
                 HIMII_CORE_ERROR("Failed to open ShaderAsset file: {0}", filepath.string());
                 return nullptr;
             }
 
             std::stringstream stringStream;
-            stringStream << inputStream.rdbuf();
+            stringStream << inputStream->rdbuf();
             const std::string fileContents = stringStream.str();
 
             std::string headerText;

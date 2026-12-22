@@ -19,14 +19,17 @@ namespace Himii
         void Load();
         bool Save();
         void DrawProfile(BuildProfile& profile);
-        void DrawLog();
+        void DrawBuildProgress();
         void AddProfile(bool duplicate);
 
         bool m_Open = false;
         bool m_RequestFocus = false;
         bool m_Loaded = false;
         bool m_RunAfterBuild = false;
-        bool m_ShowLog = false;
+        std::string m_PendingBuildMessage;
+        BuildTarget m_CheckedTarget = BuildTarget::Windows;
+        double m_NextTemplateCheck = 0.0;
+        std::string m_TemplateError;
         size_t m_Selected = 0;
         std::vector<BuildProfile> m_Profiles;
         std::vector<std::string> m_Scenes;

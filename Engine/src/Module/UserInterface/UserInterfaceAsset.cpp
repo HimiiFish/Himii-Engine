@@ -1,4 +1,5 @@
 #include "Hepch.h"
+#include "EngineCore/Core/FileSystem.h"
 #include "UserInterfaceAsset.h"
 #include "Resource/ResourceSystem.h"
 #include "Resource/AssetManager.h"
@@ -100,10 +101,10 @@ namespace Himii
     {
         try
         {
-            std::ifstream stream(path, std::ios::binary);
+            auto stream = FileSystem::OpenProjectFile(path);
             if (!stream)
                 throw std::runtime_error("Cannot read file");
-            const auto document = YAML::Load(stream);
+            const auto document = YAML::Load(*stream);
             const auto kind = document["Kind"].as<std::string>();
             if (document["AssetType"].as<std::string>() != Asset::AssetTypeToString(AssetType::UserInterface)
                 || (kind != "Screen" && kind != "Widget"))

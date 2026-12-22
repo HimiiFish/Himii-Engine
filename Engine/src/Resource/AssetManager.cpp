@@ -1,4 +1,5 @@
 #include "Resource/AssetManager.h"
+#include "EngineCore/Core/FileSystem.h"
 #include "EngineCore/Core/Log.h"
 #include "EngineCore/Utils/PlatformUtils.h"
 #include "Project/Project.h"
@@ -74,10 +75,12 @@ namespace Himii
         Ref<Asset> asset = nullptr;
         std::filesystem::path filesystemPath = Project::GetAssetFileSystemPath(metadataForLoad.FilePath);
 
+        if (FileSystem::HasGamePackage() && !FileSystem::ProjectFileExists(filesystemPath))
+            return nullptr;
         if (AssetSerializerRegistry::HasSerializer(metadataForLoad.Type))
         {
             asset = AssetSerializerRegistry::Deserialize(metadataForLoad.Type, filesystemPath);
-            if (asset && metadataForLoad.Type == AssetType::Texture2D)
+            if (asset && metadataForLoad.Type == AssetType::Texture2D && !FileSystem::HasGamePackage())
                 EnsureDefaultTextureMeta(handle);
         }
 
@@ -119,7 +122,7 @@ namespace Himii
             {
                 const std::filesystem::path relativePath(textureRelativePath);
                 const std::filesystem::path absolutePath = Project::GetAssetFileSystemPath(relativePath);
-                if (!std::filesystem::exists(absolutePath))
+                if (!FileSystem::ProjectFileExists(absolutePath))
                 {
                     targetMaterial.SetTextureParameter(parameterName, 0, {});
                     return;
@@ -178,6 +181,9 @@ namespace Himii
 
             return handle;
         }
+
+        if (FileSystem::HasGamePackage())
+            return 0;
 
         HIMII_CORE_INFO("Importing NEW Asset: {0}", relativePathKey);
 
@@ -527,6 +533,8 @@ namespace Himii
 
     bool AssetManager::WriteAssetRegistry() const
     {
+        if (FileSystem::HasGamePackage())
+            return false;
         auto path = Project::GetAssetRegistryPath();
 
         HIMII_CORE_INFO("Serializing AssetRegistry to: {0}, Count: {1}", path.string(), m_AssetRegistry.size());
@@ -575,7 +583,8 @@ namespace Himii
 
         HIMII_CORE_INFO("Deserializing AssetRegistry from: {0}", path.string());
 
-        if (!std::filesystem::exists(path))
+        auto registryInput = FileSystem::OpenProjectFile(path);
+        if (!registryInput)
         {
             HIMII_CORE_WARNING("Asset Registry file does not exist!");
             return false;
@@ -584,7 +593,7 @@ namespace Himii
         YAML::Node data;
         try
         {
-            data = YAML::LoadFile(path.string());
+            data = YAML::Load(*registryInput);
         }
         catch (std::exception &exception)
         {
@@ -593,7 +602,7 @@ namespace Himii
         }
 
         auto registryNode = data["AssetRegistry"];
-        if (!registryNode)
+        if (!registryNode || !registryNode.IsSequence())
         {
             HIMII_CORE_WARNING("AssetRegistry node missing in yaml!");
             return false;
@@ -616,8 +625,12 @@ namespace Himii
 
         for (auto &[handle, metadata] : m_AssetRegistry)
         {
-            if (metadata.Type == AssetType::Texture2D)
-                LoadTextureImportData(handle);
+            if (metadata.Type == AssetType::Texture2D && !LoadTextureImportData(handle)
+                && FileSystem::HasGamePackage())
+            {
+                HIMII_CORE_ERROR("Missing or invalid texture metadata in game package: {0}", metadata.FilePath.u8string());
+                return false;
+            }
         }
 
         HIMII_CORE_INFO("Loaded AssetRegistry. Total assets: {0}", m_AssetRegistry.size());
@@ -692,6 +705,8 @@ namespace Himii
 
     bool AssetManager::SaveTextureImportData(AssetHandle textureHandle)
     {
+        if (FileSystem::HasGamePackage())
+            return false;
         auto iterator = m_TextureImportData.find(textureHandle);
         if (iterator == m_TextureImportData.end())
             return false;
@@ -709,6 +724,8 @@ namespace Himii
 
     void AssetManager::EnsureDefaultTextureMeta(AssetHandle textureHandle)
     {
+        if (FileSystem::HasGamePackage())
+            return;
         if (m_TextureImportData.find(textureHandle) != m_TextureImportData.end())
             return;
 

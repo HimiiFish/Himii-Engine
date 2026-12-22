@@ -152,7 +152,7 @@ namespace Himii
             if (fileBytes)
                 data = stbi_load_from_memory(fileBytes->data(), static_cast<int>(fileBytes->size()), &width, &height,
                                              &channels, 3);
-            else
+            else if (!FileSystem::HasGamePackage())
                 data = stbi_load(paths[index].c_str(), &width, &height, &channels, 3);
 
             if (!data)

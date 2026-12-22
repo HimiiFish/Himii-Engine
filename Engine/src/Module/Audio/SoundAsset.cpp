@@ -1,4 +1,5 @@
 #include "Hepch.h"
+#include "EngineCore/Core/FileSystem.h"
 #include "Module/Audio/SoundAsset.h"
 #include "EngineCore/Core/Log.h"
 
@@ -21,28 +22,13 @@ namespace Himii
         m_ChannelCount = 0;
         m_SampleRate = 0;
 
-        // Read via filesystem::path so Unicode paths work on Windows (miniaudio's narrow fopen does not).
-        std::ifstream inputStream(filePath, std::ios::binary | std::ios::ate);
-        if (!inputStream)
+        auto bytes = FileSystem::ReadProjectBytes(filePath);
+        if (!bytes || bytes->empty())
         {
-            HIMII_CORE_ERROR("SoundAsset: failed to open '{0}'", filePath.string());
+            HIMII_CORE_ERROR("Cannot read sound asset: {0}", filePath.u8string());
             return false;
         }
-
-        const std::streamsize fileSize = inputStream.tellg();
-        if (fileSize <= 0)
-        {
-            HIMII_CORE_ERROR("SoundAsset: empty or unreadable file '{0}'", filePath.string());
-            return false;
-        }
-
-        inputStream.seekg(0, std::ios::beg);
-        std::vector<uint8_t> fileBytes(static_cast<size_t>(fileSize));
-        if (!inputStream.read(reinterpret_cast<char*>(fileBytes.data()), fileSize))
-        {
-            HIMII_CORE_ERROR("SoundAsset: failed reading bytes from '{0}'", filePath.string());
-            return false;
-        }
+        const auto& fileBytes = *bytes;
 
         ma_decoder_config decoderConfig = ma_decoder_config_init(ma_format_f32, 0, 0);
         ma_decoder decoder;

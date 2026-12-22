@@ -1,4 +1,5 @@
 #include "Hepch.h"
+#include "EngineCore/Core/FileSystem.h"
 #include "World/Scene/SceneSerializer.h"
 
 #include "World/Scene/Entity.h"
@@ -82,6 +83,8 @@ namespace Himii
                 }
             }
 
+            if (FileSystem::HasGamePackage())
+                return nullptr;
             return Texture2D::Create(texturePath);
         }
 
@@ -688,7 +691,10 @@ namespace Himii
         YAML::Node data;
         try
         {
-            data = YAML::LoadFile(filepath);
+            auto input = FileSystem::OpenProjectFile(filepath);
+            if (!input)
+                return false;
+            data = YAML::Load(*input);
         }
         catch (YAML::ParserException &e)
         {

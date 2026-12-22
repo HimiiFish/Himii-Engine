@@ -187,7 +187,8 @@ namespace Himii
         }
 
         const std::filesystem::path resolvedPath =
-                FileSystem::MaterializeLooseFile(m_Specification.FilePath.string());
+                FileSystem::HasGamePackage() ? FileSystem::MaterializeProjectFile(m_Specification.FilePath)
+                                             : FileSystem::MaterializeLooseFile(m_Specification.FilePath.string());
         msdfgen::FontHandle *fontHandle =
                 CreateFontHandleWithFaceIndex(freeTypeHandle, resolvedPath, m_Specification.FaceIndex);
         if (!fontHandle)
@@ -370,7 +371,8 @@ namespace Himii
         }
 
         const std::filesystem::path resolvedPath =
-                FileSystem::MaterializeLooseFile(m_Specification.FilePath.string());
+                FileSystem::HasGamePackage() ? FileSystem::MaterializeProjectFile(m_Specification.FilePath)
+                                             : FileSystem::MaterializeLooseFile(m_Specification.FilePath.string());
         msdfgen::FontHandle *fontHandle = CreateFontHandleWithFaceIndex(
                 freeTypeHandle, resolvedPath, m_Specification.FaceIndex);
         if (!fontHandle)

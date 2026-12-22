@@ -1,4 +1,5 @@
 #include "Hepch.h"
+#include "EngineCore/Core/FileSystem.h"
 #include "Module/Render/Environment/EnvironmentMapAsset.h"
 
 #include "EngineCore/Core/Log.h"
@@ -19,7 +20,7 @@ namespace Himii
 
     bool EnvironmentMapImportSerializer::MetaExists(const std::filesystem::path &environmentFilesystemPath)
     {
-        return std::filesystem::exists(GetMetaPath(environmentFilesystemPath));
+        return FileSystem::ProjectFileExists(GetMetaPath(environmentFilesystemPath));
     }
 
     std::string EnvironmentMapImportSerializer::ComputeSourceContentHash(
@@ -44,12 +45,13 @@ namespace Himii
                                                      EnvironmentImportSettings &outSettings)
     {
         const std::filesystem::path metaPath = GetMetaPath(environmentFilesystemPath);
-        if (!std::filesystem::exists(metaPath))
+        auto metadataInput = FileSystem::OpenProjectFile(metaPath);
+        if (!metadataInput)
             return false;
 
         try
         {
-            YAML::Node data = YAML::LoadFile(metaPath.string());
+            YAML::Node data = YAML::Load(*metadataInput);
             if (!data["AssetType"] || data["AssetType"].as<std::string>() != "EnvironmentImport")
                 return false;
 

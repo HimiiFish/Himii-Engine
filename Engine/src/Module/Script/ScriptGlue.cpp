@@ -1,4 +1,5 @@
 #include "Module/UserInterface/ControlValues.h"
+#include "EngineCore/Core/FileSystem.h"
 #include "Hepch.h"
 #include "ScriptGlue.h"
 #include "ScriptEngine.h"
@@ -1986,7 +1987,7 @@ namespace Himii {
             ? Project::GetAssetFileSystemPath(scenePath)
             : std::filesystem::path(scenePath);
 
-        if (!std::filesystem::exists(fullPath))
+        if (!FileSystem::ProjectFileExists(fullPath))
         {
             HIMII_CORE_ERROR("SceneManager.LoadScene: file not found: {0}", fullPath.string());
             return 0;

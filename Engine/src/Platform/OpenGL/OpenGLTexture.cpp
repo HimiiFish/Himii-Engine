@@ -151,7 +151,7 @@ namespace Himii
             if (fileBytes)
                 data = stbi_load_from_memory(fileBytes->data(), static_cast<int>(fileBytes->size()),
                                              &width, &height, &sourceChannels, 4);
-            else
+            else if (!FileSystem::HasGamePackage())
                 data = stbi_load(path.c_str(), &width, &height, &sourceChannels, 4);
         }
         HIMII_CORE_ASSERT(data, "Failed to load image!");

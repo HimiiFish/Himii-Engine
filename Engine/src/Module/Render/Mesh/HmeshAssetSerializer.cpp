@@ -1,4 +1,5 @@
 #include "Hepch.h"
+#include "EngineCore/Core/FileSystem.h"
 #include "Module/Render/Mesh/HmeshAssetSerializer.h"
 #include "EngineCore/Core/Log.h"
 
@@ -24,7 +25,7 @@ namespace Himii
         };
 #pragma pack(pop)
 
-        static bool ReadExact(std::ifstream &inputStream, void *buffer, std::size_t byteCount)
+        static bool ReadExact(std::istream &inputStream, void *buffer, std::size_t byteCount)
         {
             inputStream.read(static_cast<char *>(buffer), static_cast<std::streamsize>(byteCount));
             return inputStream.good();
@@ -81,15 +82,15 @@ namespace Himii
 
     Ref<MeshAsset> HmeshAssetSerializer::Deserialize(const std::filesystem::path &filepath)
     {
-        std::ifstream inputStream(filepath, std::ios::binary);
-        if (!inputStream.is_open())
+        auto inputStream = FileSystem::OpenProjectFile(filepath);
+        if (!inputStream)
         {
             HIMII_CORE_ERROR("Failed to open .hmesh file: {0}", filepath.string());
             return nullptr;
         }
 
         HmeshFileHeader header = {};
-        if (!ReadExact(inputStream, &header, sizeof(HmeshFileHeader)))
+        if (!ReadExact(*inputStream, &header, sizeof(HmeshFileHeader)))
         {
             HIMII_CORE_ERROR("Failed to read .hmesh header: {0}", filepath.string());
             return nullptr;
@@ -115,7 +116,7 @@ namespace Himii
         meshAsset->Submeshes.resize(header.SubmeshCount);
 
         if (header.VertexCount > 0
-            && !ReadExact(inputStream, meshAsset->Vertices.data(),
+            && !ReadExact(*inputStream, meshAsset->Vertices.data(),
                           header.VertexCount * sizeof(MeshVertex)))
         {
             HIMII_CORE_ERROR("Failed to read .hmesh vertices: {0}", filepath.string());
@@ -123,7 +124,7 @@ namespace Himii
         }
 
         if (header.IndexCount > 0
-            && !ReadExact(inputStream, meshAsset->Indices.data(),
+            && !ReadExact(*inputStream, meshAsset->Indices.data(),
                           header.IndexCount * sizeof(uint32_t)))
         {
             HIMII_CORE_ERROR("Failed to read .hmesh indices: {0}", filepath.string());
@@ -131,7 +132,7 @@ namespace Himii
         }
 
         if (header.SubmeshCount > 0
-            && !ReadExact(inputStream, meshAsset->Submeshes.data(),
+            && !ReadExact(*inputStream, meshAsset->Submeshes.data(),
                           header.SubmeshCount * sizeof(MeshSubmesh)))
         {
             HIMII_CORE_ERROR("Failed to read .hmesh submeshes: {0}", filepath.string());

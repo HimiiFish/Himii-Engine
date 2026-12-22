@@ -1,4 +1,5 @@
 #include "Resource/TextureImportSerializer.h"
+#include "EngineCore/Core/FileSystem.h"
 
 #include "EngineCore/Core/Log.h"
 
@@ -17,7 +18,7 @@ namespace Himii
 
     bool TextureImportSerializer::MetaExists(const std::filesystem::path& textureFilesystemPath)
     {
-        return std::filesystem::exists(GetMetaPath(textureFilesystemPath));
+        return FileSystem::ProjectFileExists(GetMetaPath(textureFilesystemPath));
     }
 
     static TextureSpriteMode SpriteModeFromString(const std::string& value)
@@ -69,12 +70,13 @@ namespace Himii
                                               TextureImportData& outImportData)
     {
         const std::filesystem::path metaPath = GetMetaPath(textureFilesystemPath);
-        if (!std::filesystem::exists(metaPath))
+        auto metadataInput = FileSystem::OpenProjectFile(metaPath);
+        if (!metadataInput)
             return false;
 
         try
         {
-            YAML::Node data = YAML::LoadFile(metaPath.string());
+            YAML::Node data = YAML::Load(*metadataInput);
             if (!data["AssetType"] || data["AssetType"].as<std::string>() != "TextureImport")
                 return false;
 

@@ -1,4 +1,5 @@
 #include "Engine.h"
+#include "EngineCore/Core/FileSystem.h"
 #include "EngineCore/Core/EntryPoint.h"
 #include "EngineCore/Core/Input.h"
 #include "Project/Project.h"
@@ -25,70 +26,76 @@ namespace Himii
 
         void OnAttach() override
         {
-            std::filesystem::path projectFile;
-            bool foundProject = false;
-
-            for (auto &entry: std::filesystem::directory_iterator(std::filesystem::current_path()))
+            try
             {
-                if (entry.path().extension() == ".hproj")
-                {
-                    projectFile = entry.path();
-                    foundProject = true;
-                    break;
-                }
+                if (LoadGame())
+                    return;
+            }
+            catch (const std::exception& exception)
+            {
+                HIMII_CORE_ERROR("Cannot start game: {0}", exception.what());
+            }
+            Application::Get().Close();
+        }
+
+        bool LoadGame()
+        {
+            if (!FileSystem::MountGamePackage())
+            {
+                HIMII_CORE_ERROR("Cannot open game package or its asset registry: {0}", GamePackageLayout::Package);
+                return false;
+            }
+            const auto projectFile = FileSystem::GetExecutableDirectory() / GamePackageLayout::ProjectFile;
+            if (!Project::Load(projectFile))
+            {
+                HIMII_CORE_ERROR("Cannot load project or game asset registry: {0}", projectFile.u8string());
+                return false;
             }
 
-            if (!foundProject)
+            const auto& configuration = Project::GetConfig();
+            if (configuration.AssetDirectory != GamePackageLayout::Assets
+                || configuration.ScriptModulePath != GamePackageLayout::Assembly
+                || configuration.StartScene.has_root_path())
             {
-                HIMII_CORE_ERROR("No .hproj file found in current directory!");
-                return;
+                HIMII_CORE_ERROR("Invalid published project paths in {0}", projectFile.u8string());
+                return false;
+            }
+            const auto startScenePath = Project::GetAssetFileSystemPath(configuration.StartScene);
+            if (!FileSystem::ProjectFileExists(startScenePath))
+            {
+                HIMII_CORE_ERROR("Startup scene missing from game package: {0}", configuration.StartScene.u8string());
+                return false;
             }
 
-            HIMII_CORE_INFO("Loading Project: {0}", projectFile.string());
-            Ref<Project> project = Project::Load(projectFile);
-            if (!project)
-            {
-                HIMII_CORE_ERROR("Failed to load project: {0}", projectFile.string());
-                return;
-            }
-
-            Project::EnsureSeededDefaultAssets();
             Project::InitializeGameplayDefaultFont();
+            if (ImGuiLayer* layer = Application::Get().GetImGuiLayer())
+                layer->LoadEditorFonts();
 
-            if (ImGuiLayer *imguiLayer = Application::Get().GetImGuiLayer())
-                imguiLayer->LoadEditorFonts();
-
-            std::filesystem::path gameDllPath =
-                    std::filesystem::absolute(Project::GetProjectDirectory() / Project::GetConfig().ScriptModulePath);
-            ScriptEngine::LoadAppAssembly(gameDllPath);
-
-            std::filesystem::path startScenePath = Project::GetAssetDirectory() / Project::GetConfig().StartScene;
+            const auto assembly = Project::GetProjectDirectory() / configuration.ScriptModulePath;
+            if (!ScriptEngine::LoadAppAssembly(assembly))
+            {
+                HIMII_CORE_ERROR("Cannot load game assembly: {0}", assembly.u8string());
+                return false;
+            }
 
             m_World = CreateRef<World>();
             Application::Get().SetCurrentWorld(m_World);
-
-            if (std::filesystem::exists(startScenePath))
+            auto scene = CreateRef<Scene>();
+            SceneSerializer serializer(scene);
+            if (!serializer.Deserialize(startScenePath.string()))
             {
-                HIMII_CORE_INFO("Loading Start Scene: {0}", startScenePath.string());
-                Ref<Scene> newScene = CreateRef<Scene>();
-                SceneSerializer serializer(newScene);
-                if (serializer.Deserialize(startScenePath.string()))
-                {
-                    m_ActiveScene = newScene;
-                    m_World->SetActiveScene(m_ActiveScene);
-                    m_World->OnRuntimeStart();
+                HIMII_CORE_ERROR("Cannot deserialize startup scene: {0}", configuration.StartScene.u8string());
+                return false;
+            }
+            ScriptEngine::SetActiveSceneRelativePath(configuration.StartScene.generic_u8string());
+            m_ActiveScene = scene;
+            m_World->SetActiveScene(scene);
+            m_World->OnRuntimeStart();
 
-                    auto &window = Application::Get().GetWindow();
-                    m_ActiveScene->OnViewportResize(
-                            window.GetFramebufferWidth(), window.GetFramebufferHeight());
-                    EnsureHdrFramebuffer(
-                            window.GetFramebufferWidth(), window.GetFramebufferHeight());
-                }
-            }
-            else
-            {
-                HIMII_CORE_ERROR("Start scene not found!");
-            }
+            auto& window = Application::Get().GetWindow();
+            scene->OnViewportResize(window.GetFramebufferWidth(), window.GetFramebufferHeight());
+            EnsureHdrFramebuffer(window.GetFramebufferWidth(), window.GetFramebufferHeight());
+            return true;
         }
 
         void OnUpdate(Timestep ts) override

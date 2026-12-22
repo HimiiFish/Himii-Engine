@@ -6,16 +6,13 @@ if(CONFIG STREQUAL "Release" OR CONFIG STREQUAL "RelWithDebInfo" OR CONFIG STREQ
     set(HIMII_ENGINE_DIR "${TARGET_DIR}/HimiiEngine")
     file(MAKE_DIRECTORY "${HIMII_ENGINE_DIR}")
 
-    if(EXISTS "${ENGINE_HPCK}")
-        file(COPY_FILE "${ENGINE_HPCK}" "${HIMII_ENGINE_DIR}/engine.hpck" ONLY_IF_DIFFERENT)
-    endif()
+    file(COPY_FILE "${ENGINE_HPCK}" "${HIMII_ENGINE_DIR}/engine.hpck" ONLY_IF_DIFFERENT)
 
     foreach(script_core_file ScriptCore.dll ScriptCore.runtimeconfig.json)
         set(source_file "${SCRIPT_CORE_DIR}/${script_core_file}")
-        if(EXISTS "${source_file}")
-            file(COPY_FILE "${source_file}" "${HIMII_ENGINE_DIR}/${script_core_file}" ONLY_IF_DIFFERENT)
-        endif()
+        file(COPY_FILE "${source_file}" "${HIMII_ENGINE_DIR}/${script_core_file}" ONLY_IF_DIFFERENT)
     endforeach()
+    file(COPY_FILE "${CMAKE_CURRENT_LIST_DIR}/GamePackage.version" "${TARGET_DIR}/GamePackage.version" ONLY_IF_DIFFERENT)
 else()
     # Debug Runtime mirrors slim pack: shaders only (fonts/skybox come from the game project).
     # Remove stale full-tree copies from older POST_BUILD layouts.

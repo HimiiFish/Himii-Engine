@@ -1,4 +1,5 @@
 ﻿#include "Hepch.h"
+#include "EngineCore/Core/FileSystem.h"
 #include "Module/Animation/SpriteAnimationSerializer.h"
 #include "Module/Animation/SpriteAnimationUtility.h"
 #include "EngineCore/Core/Log.h"
@@ -88,11 +89,10 @@ namespace Himii
 
     Ref<SpriteAnimation> SpriteAnimationSerializer::Deserialize(const std::filesystem::path &filepath)
     {
-        std::ifstream stream(filepath);
-        std::stringstream strStream;
-        strStream << stream.rdbuf();
-
-        YAML::Node data = YAML::Load(strStream.str());
+        auto stream = FileSystem::OpenProjectFile(filepath);
+        if (!stream)
+            return nullptr;
+        YAML::Node data = YAML::Load(*stream);
         if (!data["AssetType"])
         {
             HIMII_CORE_ERROR("Invalid animation asset (missing AssetType): {0}", filepath.string());

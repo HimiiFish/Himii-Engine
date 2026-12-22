@@ -1,46 +1,25 @@
-# Sync Release HimiiRuntime outputs into Editor ExportTemplates/Windows.
-# Required variables: RUNTIME_TARGET_DIR, EDITOR_TARGET_DIR, CONFIG
-
-if(NOT DEFINED RUNTIME_TARGET_DIR)
-    message(FATAL_ERROR "SyncExportTemplates.cmake: RUNTIME_TARGET_DIR is required")
-endif()
-if(NOT DEFINED EDITOR_TARGET_DIR)
-    message(FATAL_ERROR "SyncExportTemplates.cmake: EDITOR_TARGET_DIR is required")
-endif()
-if(NOT DEFINED CONFIG)
-    message(FATAL_ERROR "SyncExportTemplates.cmake: CONFIG is required")
-endif()
-
-if(NOT (CONFIG STREQUAL "Release" OR CONFIG STREQUAL "RelWithDebInfo" OR CONFIG STREQUAL "MinSizeRel"))
-    return()
+# Debug 编辑器也使用 Release Runtime。只构建 Runtime 及其依赖，避免递归构建编辑器。
+if(CONFIG STREQUAL "Debug")
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}" --build "${RELEASE_BUILD}" --config Release --target HimiiRuntime
+        RESULT_VARIABLE runtime_result
+    )
+    if(NOT runtime_result STREQUAL "0")
+        message(FATAL_ERROR "Could not build the Windows Release Runtime: ${runtime_result}")
+    endif()
+    set(RUNTIME_TARGET_DIR "${RELEASE_RUNTIME_DIR}")
 endif()
 
+# 资源和托管程序集可以独立更新，即使原生程序没有重新链接也要同步。
 set(EXPORT_TEMPLATE_DIRECTORY "${EDITOR_TARGET_DIR}/ExportTemplates/Windows")
+set(TARGET_DIR "${EXPORT_TEMPLATE_DIRECTORY}")
+set(CONFIG Release)
 file(MAKE_DIRECTORY "${EXPORT_TEMPLATE_DIRECTORY}")
-
-set(RUNTIME_EXECUTABLE "${RUNTIME_TARGET_DIR}/HimiiRuntime.exe")
-if(EXISTS "${RUNTIME_EXECUTABLE}")
-    file(COPY_FILE "${RUNTIME_EXECUTABLE}" "${EXPORT_TEMPLATE_DIRECTORY}/HimiiRuntime.exe" ONLY_IF_DIFFERENT)
-else()
-    message(WARNING "SyncExportTemplates: HimiiRuntime.exe not found at ${RUNTIME_EXECUTABLE}")
-endif()
-
-file(GLOB RUNTIME_DLL_FILES "${RUNTIME_TARGET_DIR}/*.dll")
+file(COPY_FILE "${RUNTIME_TARGET_DIR}/HimiiRuntime.exe"
+               "${EXPORT_TEMPLATE_DIRECTORY}/HimiiRuntime.exe" ONLY_IF_DIFFERENT)
+file(GLOB RUNTIME_DLL_FILES LIST_DIRECTORIES false "${RUNTIME_TARGET_DIR}/*.dll")
 foreach(runtime_dll_file IN LISTS RUNTIME_DLL_FILES)
     get_filename_component(dll_file_name "${runtime_dll_file}" NAME)
     file(COPY_FILE "${runtime_dll_file}" "${EXPORT_TEMPLATE_DIRECTORY}/${dll_file_name}" ONLY_IF_DIFFERENT)
 endforeach()
-
-set(RUNTIME_ENGINE_CONTENT_DIRECTORY "${RUNTIME_TARGET_DIR}/HimiiEngine")
-set(EXPORT_ENGINE_CONTENT_DIRECTORY "${EXPORT_TEMPLATE_DIRECTORY}/HimiiEngine")
-if(EXISTS "${RUNTIME_ENGINE_CONTENT_DIRECTORY}")
-    file(MAKE_DIRECTORY "${EXPORT_ENGINE_CONTENT_DIRECTORY}")
-    foreach(engine_content_file engine.hpck ScriptCore.dll ScriptCore.runtimeconfig.json)
-        set(source_file "${RUNTIME_ENGINE_CONTENT_DIRECTORY}/${engine_content_file}")
-        if(EXISTS "${source_file}")
-            file(COPY_FILE "${source_file}" "${EXPORT_ENGINE_CONTENT_DIRECTORY}/${engine_content_file}" ONLY_IF_DIFFERENT)
-        endif()
-    endforeach()
-else()
-    message(WARNING "SyncExportTemplates: HimiiEngine content missing at ${RUNTIME_ENGINE_CONTENT_DIRECTORY}")
-endif()
+include("${CMAKE_CURRENT_LIST_DIR}/RuntimePostBuild.cmake")

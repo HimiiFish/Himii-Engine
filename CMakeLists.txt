@@ -48,6 +48,6 @@ add_compile_definitions(
 add_subdirectory(ScriptCore)
 add_subdirectory(Engine)
 add_subdirectory(Tools/ResourcePacker)
-add_subdirectory(HimiiEditor)
 add_subdirectory(HimiiRuntime)
+add_subdirectory(HimiiEditor)
 add_dependencies(HimiiEditor ScriptCore_Build)

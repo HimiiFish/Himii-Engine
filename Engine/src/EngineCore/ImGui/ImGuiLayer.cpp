@@ -46,9 +46,12 @@ namespace Himii
         }
 
         /// Editor: engine fat pack / Debug loose assets.
-        /// Player/Runtime: project publish layout exeDir/assets/fonts (slim engine.hpck has no fonts).
+        /// Runtime 在项目挂载后使用游戏包内的默认字体。
         std::filesystem::path ResolveUserInterfaceFontFilePath()
         {
+            if (FileSystem::HasGamePackage() && Project::GetActive())
+                return FileSystem::MaterializeProjectFile(
+                    Project::GetAssetFileSystemPath(Project::GetDefaultGameplayFontRelativePath()));
             const std::filesystem::path engineFontRelativePath =
                     std::filesystem::path("assets") / Project::GetDefaultGameplayFontRelativePath();
             const std::string engineFontRelativePathString = engineFontRelativePath.generic_string();
@@ -68,12 +71,6 @@ namespace Himii
                 if (std::filesystem::exists(projectFontPath))
                     return projectFontPath;
             }
-
-            const std::filesystem::path publishFontPath =
-                    Application::Get().GetExecutableDir() / "assets"
-                    / Project::GetDefaultGameplayFontRelativePath();
-            if (std::filesystem::exists(publishFontPath))
-                return publishFontPath;
 
             return {};
         }

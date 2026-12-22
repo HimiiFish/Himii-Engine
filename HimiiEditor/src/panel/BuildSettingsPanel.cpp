@@ -1,5 +1,7 @@
 #include "BuildSettingsPanel.h"
 #include "SettingsLayout.h"
+#include "EngineCore/Core/Log.h"
+#include <utility>
 #include "EngineCore/Utils/PlatformUtils.h"
 #include "Project/Project.h"
 #include <yaml-cpp/yaml.h>
@@ -40,6 +42,7 @@ namespace Himii
         if (!m_Loaded)
             Load();
         m_RequestFocus = true;
+        m_NextTemplateCheck = 0.0;
     }
 
     void BuildSettingsPanel::Load()
@@ -160,7 +163,13 @@ namespace Himii
         int configuration = static_cast<int>(profile.Configuration);
         DrawEnumComboControl("Configuration", configuration, Configurations, 2,
             [&](int index) { profile.Configuration = static_cast<BuildConfiguration>(index); });
-        DrawReadOnlyTextControl("Runtime", "Release");
+        if (m_CheckedTarget != profile.Target || ImGui::GetTime() >= m_NextTemplateCheck)
+        {
+            m_CheckedTarget = profile.Target;
+            m_TemplateError = profile.UnavailableReason();
+            m_NextTemplateCheck = ImGui::GetTime() + 1.0;
+        }
+        DrawReadOnlyTextControl("Runtime Template", m_TemplateError.empty() ? "Release (Ready)" : "Unavailable");
         DrawReadOnlyTextControl("GameAssembly", profile.Configuration == BuildConfiguration::Development
             ? "Debug with available symbols" : "Release");
         DrawInspectorSectionHeader("Content");
@@ -193,7 +202,7 @@ namespace Himii
                     profile.StartupScene = scene;
             ImGui::EndCombo();
         }, nullptr, !profile.StartupScene.empty(), [&] { profile.StartupScene.clear(); });
-        DrawReadOnlyTextControl("Resources", "Copy all project assets");
+        DrawReadOnlyTextControl("Resources", "Game package (HPCK)");
         DrawInspectorSectionHeader("Output");
         DrawPropertyRow("Output Directory", [&]
         {
@@ -214,32 +223,40 @@ namespace Himii
         EndInspectorPropertiesStyle();
     }
 
-    void BuildSettingsPanel::DrawLog()
+    void BuildSettingsPanel::DrawBuildProgress()
     {
-        ImGui::ProgressBar(m_Progress.ProgressNormalized, ImVec2(-1, 0), m_Progress.StageLabel.c_str());
-        ImGui::BeginChild("Build Log", {0, 0}, ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
-        const bool atBottom = ImGui::GetScrollY() >= ImGui::GetScrollMaxY();
-        for (const auto& entry : ProjectBuildPipeline::GetSessionLog())
-            ImGui::TextUnformatted(entry.c_str());
-        if (atBottom)
-            ImGui::SetScrollHereY(1.0f);
-        ImGui::EndChild();
+        const bool running = ProjectBuildPipeline::IsSessionActive();
+        if (running && !ImGui::IsPopupOpen("Building Game"))
+            ImGui::OpenPopup("Building Game");
+        if (!ImGui::BeginPopupModal("Building Game", nullptr,
+                ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
+            return;
+        if (running)
+        {
+            ImGui::TextUnformatted(m_Progress.StageLabel.c_str());
+            ImGui::ProgressBar(m_Progress.ProgressNormalized, {24 * ImGui::GetFontSize(), 0});
+        }
+        else
+            ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
     }
 
     std::string BuildSettingsPanel::Update()
     {
+        if (!m_PendingBuildMessage.empty())
+            return std::exchange(m_PendingBuildMessage, {});
         if (!ProjectBuildPipeline::IsSessionActive() || ProjectBuildPipeline::UpdateSession(m_Progress))
             return {};
         const auto result = ProjectBuildPipeline::GetSessionResult();
         if (!result.Succeeded)
-            m_Status = result.ErrorMessage;
-        else
+            return result.ErrorMessage;
+        auto message = "Published to " + ProjectBuildPipeline::GetSessionOutputDirectory().u8string();
+        if (m_RunAfterBuild && !PlatformProcess::StartProgram(ProjectBuildPipeline::GetSessionExecutable(), {}))
         {
-            m_Status = "Published to " + ProjectBuildPipeline::GetSessionOutputDirectory().u8string();
-            if (m_RunAfterBuild && !PlatformProcess::StartProgram(ProjectBuildPipeline::GetSessionExecutable(), {}))
-                m_Status += " (game launch failed)";
+            message += " (game launch failed)";
+            HIMII_CORE_ERROR("{0}", message);
         }
-        return m_Status;
+        return message;
     }
 
     void BuildSettingsPanel::OnImGuiRender(
@@ -258,6 +275,7 @@ namespace Himii
         if (!ImGui::Begin("Build Settings", running ? nullptr : &m_Open, ImGuiWindowFlags_NoCollapse))
         {
             ImGui::End();
+            DrawBuildProgress();
             return;
         }
         if (!m_Loaded)
@@ -270,7 +288,7 @@ namespace Himii
         }
 
         const float line = ImGui::GetFrameHeightWithSpacing();
-        const float height = std::max(8 * line, ImGui::GetContentRegionAvail().y - (m_ShowLog ? 10 : 4) * line);
+        const float height = std::max(8 * line, ImGui::GetContentRegionAvail().y - 4 * line);
         const float sidebar = std::min(ImGui::GetContentRegionAvail().x - 390, 225.0f);
         ImGui::BeginDisabled(running);
         ImGui::BeginChild("Profiles", {sidebar, height}, ImGuiChildFlags_Borders);
@@ -314,11 +332,10 @@ namespace Himii
         ImGui::BeginChild("Properties", {0, height}, ImGuiChildFlags_Borders);
         DrawProfile(profile);
         ImGui::EndChild();
-        const auto reason = profile.UnavailableReason();
         if (ImGui::Button("Save Profiles"))
             Save();
         ImGui::SameLine();
-        ImGui::BeginDisabled(!reason.empty());
+        ImGui::BeginDisabled(!m_TemplateError.empty());
         const bool build = ImGui::Button("Build");
         ImGui::SameLine();
         const bool run = ImGui::Button("Build & Run");
@@ -332,37 +349,30 @@ namespace Himii
         ImGui::EndDisabled();
         ImGui::EndDisabled();
 
-        if ((build || run) && Save())
+        if (build || run)
         {
-            m_ShowLog = false;
-            m_Status.clear();
-            if (saveProject(profile.ResolveStartupScene(), m_Status))
+            const bool saved = Save();
+            if (!saved || !saveProject(profile.ResolveStartupScene(), m_PendingBuildMessage))
+            {
+                if (m_PendingBuildMessage.empty())
+                    m_PendingBuildMessage = saved ? "Could not save the project." : m_Status;
+                HIMII_CORE_ERROR("Build failed: {0}", m_PendingBuildMessage);
+            }
+            else
             {
                 const auto result = ProjectBuildPipeline::BeginSession(profile);
                 m_RunAfterBuild = run;
-                m_ShowLog = true;
-                m_Progress = result.Succeeded ? ProjectBuildPipelineProgress{"Starting...", 0.05f}
-                                              : ProjectBuildPipelineProgress{"Build failed", 0};
-                m_Status = result.ErrorMessage;
                 if (result.Succeeded)
-                    ImGui::OpenPopup("Building Game");
+                    m_Progress = {"Starting...", 0.05f};
+                else
+                    m_PendingBuildMessage = result.ErrorMessage;
             }
+            m_Status.clear();
         }
-        if (!reason.empty())
-            ImGui::TextDisabled("%s", reason.c_str());
+        if (!m_TemplateError.empty())
+            ImGui::TextWrapped("%s", m_TemplateError.c_str());
         ImGui::TextWrapped("%s", m_Status.c_str());
-        if (m_ShowLog && !ProjectBuildPipeline::IsSessionActive())
-            DrawLog();
-
-        if (ImGui::BeginPopupModal("Building Game", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
-        {
-            if (!ProjectBuildPipeline::IsSessionActive())
-                ImGui::CloseCurrentPopup();
-            ImGui::BeginChild("Progress", {620, 260});
-            DrawLog();
-            ImGui::EndChild();
-            ImGui::EndPopup();
-        }
         ImGui::End();
+        DrawBuildProgress();
     }
 }

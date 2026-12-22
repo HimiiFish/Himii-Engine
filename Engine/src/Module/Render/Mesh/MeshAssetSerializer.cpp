@@ -1,4 +1,5 @@
 #include "Hepch.h"
+#include "EngineCore/Core/FileSystem.h"
 #include "Module/Render/Mesh/MeshAssetSerializer.h"
 #include "Module/Render/Mesh/HmeshAssetSerializer.h"
 #include "Module/Render/Mesh/StaticMeshImportSettings.h"
@@ -75,12 +76,13 @@ namespace Himii
         outMaterialSlotNames.clear();
 
         const std::filesystem::path metaPath = GetMeshMetaPath(hmeshAssetPath);
-        if (!std::filesystem::exists(metaPath))
+        auto metadataInput = FileSystem::OpenProjectFile(metaPath);
+        if (!metadataInput)
             return false;
 
         try
         {
-            YAML::Node data = YAML::LoadFile(metaPath.string());
+            YAML::Node data = YAML::Load(*metadataInput);
 
             if (data["AssetType"])
             {

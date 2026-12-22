@@ -50,6 +50,50 @@ endif()
 
 add_dependencies(HimiiEditor PackEngineResources HimiiRuntime)
 
+if(WIN32)
+    # 同步任务依赖当前配置的 Runtime，避免两个配置同时改写公共资源包和脚本中间文件。
+    get_target_property(editor_output HimiiEditor RUNTIME_OUTPUT_DIRECTORY)
+    get_target_property(release_runtime_output HimiiRuntime RUNTIME_OUTPUT_DIRECTORY_RELEASE)
+    get_property(multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    if(multi_config)
+        set(editor_output "${editor_output}/$<CONFIG>")
+    elseif(CMAKE_BUILD_TYPE STREQUAL "Debug")
+        # 单配置生成器需要独立的 Release 构建目录。
+        set(release_build "${CMAKE_CURRENT_BINARY_DIR}/HimiiRuntime/Release")
+        add_custom_target(ConfigureReleaseRuntime
+            COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_SOURCE_DIR}" -B "${release_build}"
+                -G "${CMAKE_GENERATOR}" -DCMAKE_BUILD_TYPE=Release
+                "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}"
+                "-DVCPKG_TARGET_TRIPLET=${VCPKG_TARGET_TRIPLET}"
+                "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
+                "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+            VERBATIM)
+        add_dependencies(ConfigureReleaseRuntime HimiiRuntime)
+        file(RELATIVE_PATH runtime_relative "${CMAKE_BINARY_DIR}" "${release_runtime_output}")
+        set(release_runtime_output "${release_build}/${runtime_relative}")
+    endif()
+    if(multi_config)
+        set(release_build "${CMAKE_BINARY_DIR}")
+    endif()
+    add_custom_target(PrepareWindowsExportTemplate
+        COMMAND "${CMAKE_COMMAND}"
+            "-DCONFIG=$<CONFIG>"
+            "-DRELEASE_BUILD=${release_build}"
+            "-DRELEASE_RUNTIME_DIR=${release_runtime_output}"
+            "-DRUNTIME_TARGET_DIR=$<TARGET_FILE_DIR:HimiiRuntime>"
+            "-DEDITOR_TARGET_DIR=${editor_output}"
+            "-DENGINE_HPCK=${HIMII_RUNTIME_ENGINE_HPCK}"
+            "-DSCRIPT_CORE_DIR=${CMAKE_SOURCE_DIR}/ScriptCore/bin/Release/net8.0"
+            -P "${CMAKE_SOURCE_DIR}/cmake/SyncExportTemplates.cmake"
+        COMMENT "Preparing Windows game export template"
+        VERBATIM)
+    add_dependencies(PrepareWindowsExportTemplate HimiiRuntime)
+    if(TARGET ConfigureReleaseRuntime)
+        add_dependencies(PrepareWindowsExportTemplate ConfigureReleaseRuntime)
+    endif()
+    add_dependencies(HimiiEditor PrepareWindowsExportTemplate)
+endif()
+
 add_custom_command(TARGET HimiiEditor POST_BUILD
     COMMAND ${CMAKE_COMMAND}
         -DTARGET_DIR=$<TARGET_FILE_DIR:HimiiEditor>
@@ -58,12 +102,7 @@ add_custom_command(TARGET HimiiEditor POST_BUILD
         -DSCRIPT_CORE_DIR=${CMAKE_SOURCE_DIR}/ScriptCore/bin/$<IF:$<CONFIG:Debug>,Debug,Release>/net8.0
         -DCONFIG=$<CONFIG>
         -P ${CMAKE_SOURCE_DIR}/cmake/EditorPostBuild.cmake
-    COMMAND ${CMAKE_COMMAND}
-        -DRUNTIME_TARGET_DIR=$<TARGET_FILE_DIR:HimiiRuntime>
-        -DEDITOR_TARGET_DIR=$<TARGET_FILE_DIR:HimiiEditor>
-        -DCONFIG=$<CONFIG>
-        -P ${CMAKE_SOURCE_DIR}/cmake/SyncExportTemplates.cmake
-    COMMENT "Post-Build: staging editor files and Release ExportTemplates"
+    COMMENT "Post-Build: staging editor files"
 )
 
 install(TARGETS HimiiEditor RUNTIME DESTINATION . CONFIGURATIONS Release RelWithDebInfo MinSizeRel)

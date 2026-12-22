@@ -19,7 +19,7 @@ endif()
 
 himii_set_output_dirs(HimiiRuntime)
 
-add_dependencies(HimiiRuntime PackEngineResources)
+add_dependencies(HimiiRuntime PackEngineResources ScriptCore_Build)
 
 add_custom_command(TARGET HimiiRuntime POST_BUILD
     COMMAND ${CMAKE_COMMAND}
@@ -36,6 +36,11 @@ add_custom_command(TARGET HimiiRuntime POST_BUILD
 # Not mixed into the editor's HimiiEngine/ install prefix.
 install(TARGETS HimiiRuntime
     RUNTIME DESTINATION ExportTemplates/Windows
+    CONFIGURATIONS Release RelWithDebInfo MinSizeRel
+)
+
+install(FILES "${CMAKE_SOURCE_DIR}/cmake/GamePackage.version"
+    DESTINATION ExportTemplates/Windows
     CONFIGURATIONS Release RelWithDebInfo MinSizeRel
 )
 

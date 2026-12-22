@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include "Project/GamePackageLayout.h"
 #include <filesystem>
 #include <EngineCore/Core/Core.h>
 #include "Resource/AssetManager.h"
@@ -15,7 +16,7 @@ namespace Himii
 	{
         std::string Name = "Untitled";
 		std::filesystem::path StartScene;
-		std::filesystem::path AssetDirectory = "assets";
+		std::filesystem::path AssetDirectory = GamePackageLayout::Assets;
         std::filesystem::path ScriptModulePath = "bin/Debug/GameAssembly.dll";
         bool Is2D = false;
 
@@ -74,7 +75,7 @@ namespace Himii
         {
             HIMII_CORE_ASSERT(s_ActiveProject);
             // 保存为 ProjectDir/AssetRegistry.yaml
-            return s_ActiveProject->m_ProjectDirectory / "AssetRegistry.yaml";
+            return s_ActiveProject->m_ProjectDirectory / GamePackageLayout::Registry;
         }
 
         static Ref<Project> New();

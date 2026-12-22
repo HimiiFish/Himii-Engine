@@ -1,4 +1,5 @@
 #include "Hepch.h"
+#include "EngineCore/Core/FileSystem.h"
 #include "Module/Render/Mesh/MaterialAssetSerializer.h"
 #include "Module/Render/Shader/BuiltinShaderRegistry.h"
 #include "EngineCore/Core/Log.h"
@@ -154,16 +155,14 @@ namespace Himii
     {
         try
         {
-            std::ifstream inputStream(filepath);
-            if (!inputStream.is_open())
+            auto inputStream = FileSystem::OpenProjectFile(filepath);
+            if (!inputStream)
             {
                 HIMII_CORE_ERROR("Failed to open MaterialAsset file: {0}", filepath.string());
                 return nullptr;
             }
 
-            std::stringstream stringStream;
-            stringStream << inputStream.rdbuf();
-            YAML::Node data = YAML::Load(stringStream.str());
+            YAML::Node data = YAML::Load(*inputStream);
             if (!data["AssetType"] || data["AssetType"].as<std::string>() != "Material")
             {
                 HIMII_CORE_ERROR("Invalid MaterialAsset: {0}", filepath.string());

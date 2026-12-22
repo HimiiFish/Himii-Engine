@@ -103,7 +103,13 @@ namespace Himii
             project->m_ProjectDirectory = path.parent_path();
             s_ActiveProject = project;
             ResourceSystem::Bind(s_ActiveProject->m_AssetManager);
-            ResourceSystem::DeserializeAssetRegistry();
+            const bool registryLoaded = ResourceSystem::DeserializeAssetRegistry();
+            if (!registryLoaded && FileSystem::HasGamePackage())
+            {
+                ResourceSystem::Unbind();
+                s_ActiveProject.reset();
+                return nullptr;
+            }
             return s_ActiveProject;
         }
 
@@ -445,7 +451,7 @@ namespace Himii
             return;
 
         const std::filesystem::path fontPath = GetAssetFileSystemPath(GetDefaultGameplayFontRelativePath());
-        if (!std::filesystem::exists(fontPath))
+        if (!FileSystem::ProjectFileExists(fontPath))
         {
             HIMII_CORE_ERROR(
                     "Gameplay default font missing at {0}. Seed assets or place fonts/msyh.ttc under project assets.",

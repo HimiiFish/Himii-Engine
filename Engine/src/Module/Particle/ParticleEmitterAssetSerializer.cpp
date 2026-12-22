@@ -1,4 +1,5 @@
 ﻿#include "Hepch.h"
+#include "EngineCore/Core/FileSystem.h"
 #include "Module/Particle/ParticleEmitterAssetSerializer.h"
 #include "EngineCore/Core/Log.h"
 #include <algorithm>
@@ -61,15 +62,13 @@ namespace Himii
     {
         try
         {
-            std::ifstream stream(filepath);
-            if (!stream.is_open())
+            auto stream = FileSystem::OpenProjectFile(filepath);
+            if (!stream)
             {
                 HIMII_CORE_ERROR("Failed to open ParticleEmitterAsset file: {0}", filepath.string());
                 return nullptr;
             }
-            std::stringstream strStream;
-            strStream << stream.rdbuf();
-            YAML::Node data = YAML::Load(strStream.str());
+            YAML::Node data = YAML::Load(*stream);
             if (!data["AssetType"] || data["AssetType"].as<std::string>() != "ParticleEmitter")
             {
                 HIMII_CORE_ERROR("Invalid ParticleEmitterAsset: {0}", filepath.string());

@@ -1,4 +1,5 @@
 #include "Hepch.h"
+#include "EngineCore/Core/FileSystem.h"
 #include "PrefabSerializer.h"
 #include "World/Scene/SceneSerializer.h"
 #include "Module/Script/ScriptEngine.h"
@@ -162,13 +163,14 @@ namespace Himii
 
     Entity PrefabSerializer::Instantiate(const Ref<Scene>& scene, const std::filesystem::path& filepath)
     {
-        if (!scene || !std::filesystem::exists(filepath))
+        auto input = FileSystem::OpenProjectFile(filepath);
+        if (!scene || !input)
             return {};
 
         std::vector<uint64_t> createdIdentifiers;
         try
         {
-            YAML::Node rootNode = YAML::LoadFile(filepath.string());
+            YAML::Node rootNode = YAML::Load(*input);
             YAML::Node entitiesNode = rootNode["Entities"];
             if (!entitiesNode || !entitiesNode.IsSequence() || entitiesNode.size() == 0)
             {
